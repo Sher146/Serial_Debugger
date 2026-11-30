@@ -171,7 +171,6 @@ private struct SessionToolbarContent: ToolbarContent {
         ToolbarItem(placement: .primaryAction) {
             connectionControl
         }
-        .sessionPrimaryToolbarVisibility()
     }
 
     @ViewBuilder
