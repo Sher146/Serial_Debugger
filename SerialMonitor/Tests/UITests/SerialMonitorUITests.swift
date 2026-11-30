@@ -166,10 +166,14 @@ final class SerialMonitorUITests: XCTestCase {
         let inspector = element(app, "presets.inspector")
         preset.firstMatch.click()
         XCTAssertTrue(waitForConsole(app, containing: "AT"))
+        attachScreenshot(app, named: "preset-list")
 
-        let delete = inspector.descendants(matching: .button)
-            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "presets.delete."))
+        let actions = inspector.descendants(matching: .any)
+            .matching(NSPredicate(format: "identifier BEGINSWITH %@", "presets.actions."))
             .firstMatch
+        XCTAssertTrue(actions.waitForExistence(timeout: 2))
+        actions.click()
+        let delete = app.menuItems.matching(NSPredicate(format: "identifier BEGINSWITH %@", "presets.delete.")).firstMatch
         XCTAssertTrue(delete.waitForExistence(timeout: 2))
         delete.click()
         XCTAssertFalse(app.staticTexts["复位"].waitForExistence(timeout: 2))
@@ -203,7 +207,7 @@ final class SerialMonitorUITests: XCTestCase {
         XCTAssertFalse(element(app, "auto-send.status").waitForExistence(timeout: 2))
     }
 
-    func testAutoSendFieldsInMergedToolbar() {
+    func testSendFormatAndActionsStayUsableWithLargeFont() {
         let app = launch(scenario: "auto-send", extraArguments: ["-ui-testing-font-scale", "xlarge"])
         connect(app)
         ensurePresetInspector(app)
@@ -211,12 +215,18 @@ final class SerialMonitorUITests: XCTestCase {
         let interval = app.textFields["auto-send.interval"].firstMatch
         let count = app.textFields["auto-send.count"].firstMatch
         let toggle = button(app, "auto-send.toggle")
+        let actions = element(app, "send.actions")
         XCTAssertTrue(toolbar.waitForExistence(timeout: 3))
-        for control in [interval, count, toggle, element(app, "send.format"), element(app, "send.line-ending")] {
-            XCTAssertTrue(control.exists)
-            XCTAssertGreaterThanOrEqual(control.frame.minX, toolbar.frame.minX - 1)
-            XCTAssertLessThanOrEqual(control.frame.maxX, toolbar.frame.maxX + 1)
-            XCTAssertEqual(control.frame.midY, toolbar.frame.midY, accuracy: 2)
+        XCTAssertTrue(actions.exists)
+        for (row, controls) in [(toolbar, [element(app, "send.format"), element(app, "send.line-ending")]),
+                                (actions, [interval, count, toggle, button(app, "send.button")])] {
+            for control in controls {
+                XCTAssertTrue(control.exists)
+                XCTAssertTrue(control.isHittable)
+                XCTAssertGreaterThanOrEqual(control.frame.minX, row.frame.minX - 1)
+                XCTAssertLessThanOrEqual(control.frame.maxX, row.frame.maxX + 1)
+                XCTAssertEqual(control.frame.midY, row.frame.midY, accuracy: 2)
+            }
         }
         XCTAssertLessThanOrEqual(interval.frame.maxX, count.frame.minX)
         XCTAssertLessThanOrEqual(count.frame.maxX, toggle.frame.minX)
@@ -231,7 +241,7 @@ final class SerialMonitorUITests: XCTestCase {
         toggle.click()
         XCTAssertTrue(element(app, "auto-send.status").waitForExistence(timeout: 3))
         assertWorkspaceAlignment(app)
-        attachScreenshot(app, named: "merged-send-toolbar-running")
+        attachScreenshot(app, named: "send-actions-running")
         toggle.click()
         XCTAssertFalse(element(app, "auto-send.status").waitForExistence(timeout: 2))
     }
@@ -269,6 +279,7 @@ final class SerialMonitorUITests: XCTestCase {
             XCTAssertTrue(element(app, "session.workspace").waitForExistence(timeout: 5), "\(mode) workspace missing")
             button(app, "session.connect-button").click()
             XCTAssertTrue(waitForValue(element(app, "session.connection-status"), "connected"), "\(mode) failed to connect")
+            attachScreenshot(app, named: "appearance-\(mode.lowercased())")
             app.terminate()
         }
     }
@@ -361,20 +372,25 @@ final class SerialMonitorUITests: XCTestCase {
         let console = element(app, "console.surface")
         let presets = element(app, "presets.surface")
         let editor = element(app, "send.surface")
+        let actions = element(app, "send.actions")
         let send = button(app, "send.button")
-        for surface in [console, presets, editor, send] {
+        for surface in [console, presets, editor, actions, send] {
             XCTAssertTrue(surface.waitForExistence(timeout: 3), file: file, line: line)
             XCTAssertGreaterThan(surface.frame.height, 0, file: file, line: line)
         }
         let aligned = NSPredicate { _, _ in
-            abs(presets.frame.minY - console.frame.minY) <= 1 &&
-                abs(presets.frame.maxY - editor.frame.maxY) <= 1 &&
-                abs(send.frame.minY - editor.frame.minY) <= 1 &&
-                abs(send.frame.maxY - editor.frame.maxY) <= 1
+            presets.frame.minX >= console.frame.maxX &&
+                presets.frame.minY >= console.frame.minY &&
+                presets.frame.maxY <= actions.frame.maxY + 1 &&
+                abs(editor.frame.minX - actions.frame.minX) <= 1 &&
+                abs(editor.frame.maxX - actions.frame.maxX) <= 1 &&
+                send.frame.minY >= editor.frame.maxY &&
+                abs(send.frame.maxX - editor.frame.maxX) <= 1 &&
+                send.frame.height <= 40
         }
         XCTAssertTrue(
             XCTWaiter.wait(for: [expectation(for: aligned, evaluatedWith: app)], timeout: 3) == .completed,
-            "Surface alignment: console=\(console.frame), presets=\(presets.frame), editor=\(editor.frame), send=\(send.frame)",
+            "Surface alignment: console=\(console.frame), presets=\(presets.frame), editor=\(editor.frame), actions=\(actions.frame), send=\(send.frame)",
             file: file, line: line
         )
     }
@@ -400,7 +416,10 @@ final class SerialMonitorUITests: XCTestCase {
     }
 
     private func attachScreenshot(_ app: XCUIApplication, named name: String) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+        // Match UITestWindowPlacementBridge; window screenshots can fail off the primary display.
+        let screens = XCUIScreen.screens
+        let screenshot = screens.count > 1 ? screens[1].screenshot() : app.screenshot()
+        let attachment = XCTAttachment(screenshot: screenshot)
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)

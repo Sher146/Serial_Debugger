@@ -5,6 +5,7 @@ import SerialCore
 struct SessionView: View {
     @ObservedObject var model: SessionViewModel
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 0) {
@@ -14,9 +15,8 @@ struct SessionView: View {
                 .clipped()
 
             SessionStatusBar(model: model)
-                .frame(height: 28)
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(Color.consoleSurface)
         .background(WindowMinimumSizeBridge(minimumSize: NSSize(width: 980, height: 680)))
         .background(TitlebarGlyphBridge(systemImageName: "cable.connector"))
         .background(UITestWindowPlacementBridge())
@@ -44,7 +44,7 @@ struct SessionView: View {
 
                 if model.showsPresets {
                     PresetInspector(model: model)
-                        .frame(width: 320)
+                        .frame(width: DesignTokens.inspectorWidth)
                         .frame(maxHeight: .infinity)
                         .transition(.move(edge: .trailing).combined(with: .opacity))
                 }
@@ -53,21 +53,21 @@ struct SessionView: View {
             if let error = model.sendValidationError {
                 HStack(spacing: 0) {
                     Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")
-                        .appFont(.caption)
+                        .appFont(.callout)
                         .foregroundStyle(Color.sessionError)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, DesignTokens.contentInset)
                         .padding(.bottom, DesignTokens.compactSpacing)
                         .accessibilityIdentifier("send.validation-error")
                     if model.showsPresets {
-                        Color.clear.frame(width: 320)
+                        Color.clear.frame(width: DesignTokens.inspectorWidth)
                     }
                 }
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .animation(.easeInOut(duration: 0.22), value: model.showsPresets)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: model.showsPresets)
     }
 }
 
@@ -97,7 +97,8 @@ private struct SessionToolbarContent: ToolbarContent {
             .labelStyle(.titleOnly)
             .frame(width: DesignTokens.toolbarPortPickerWidth)
             .fixedSize()
-            .controlSize(.large)
+            .appFont(.control)
+            .controlSize(.regular)
             .disabled(model.isConfigurationLocked)
             .accessibilityLabel(L10n.port)
             .accessibilityValue(currentPortName)
@@ -110,19 +111,25 @@ private struct SessionToolbarContent: ToolbarContent {
                 .disabled(model.isConfigurationLocked)
                 .accessibilityLabel(L10n.refresh)
                 .accessibilityIdentifier("session.refresh")
+        }
 
+        ToolbarItemGroup(placement: .automatic) {
             Menu {
                 ForEach(BaudRateCatalog.rates(including: model.configuration.baudRate), id: \.self) { rate in
                     Button(BaudRateCatalog.label(for: rate)) { model.configuration.baudRate = rate }
                 }
             } label: {
                 Text(BaudRateCatalog.label(for: model.configuration.baudRate))
-                    .frame(width: 80, alignment: .leading)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 68, alignment: .leading)
             }
             .labelStyle(.titleOnly)
-            .frame(width: 120)
+            .frame(minWidth: 104)
             .fixedSize()
-            .controlSize(.large)
+            .appFont(.control)
+            .controlSize(.regular)
             .disabled(model.isConfigurationLocked)
             .accessibilityLabel(L10n.baudRate)
             .accessibilityValue(BaudRateCatalog.label(for: model.configuration.baudRate))
@@ -144,7 +151,6 @@ private struct SessionToolbarContent: ToolbarContent {
         }
 
         ToolbarItemGroup(placement: .primaryAction) {
-            SessionStatusBadge(state: model.sessionState, title: model.statusTitle)
             Button(L10n.presets, systemImage: "sidebar.trailing") { model.showsPresets.toggle() }
                 .toolbarIconControl()
                 .accessibilityIdentifier("session.presets-toggle")
@@ -154,13 +160,40 @@ private struct SessionToolbarContent: ToolbarContent {
                 .toolbarIconControl()
                 .accessibilityIdentifier("log.toggle")
                 .help(logButtonTitle)
-
-            Button(connectionButtonTitle) { model.connectOrDisconnect() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .tint(connectionButtonTint)
-                .accessibilityIdentifier("session.connect-button")
         }
+
+        ToolbarItem(placement: .primaryAction) {
+            SessionStatusBadge(state: model.sessionState, title: model.statusTitle)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+        .sessionStatusToolbarBackground()
+
+        ToolbarItem(placement: .primaryAction) {
+            connectionControl
+        }
+        .sessionPrimaryToolbarVisibility()
+    }
+
+    @ViewBuilder
+    private var connectionControl: some View {
+        if model.isConnected {
+            connectionButton.buttonStyle(.bordered)
+        } else {
+            connectionButton.buttonStyle(.borderedProminent).tint(connectionButtonTint)
+        }
+    }
+
+    private var connectionButton: some View {
+        Button { model.connectOrDisconnect() } label: {
+            Text(connectionButtonTitle)
+                .lineLimit(1)
+                .frame(minWidth: 48)
+        }
+        .controlSize(.regular)
+        .frame(minHeight: DesignTokens.toolbarIconTargetSize)
+        .fixedSize(horizontal: true, vertical: false)
+        .appFont(.control)
+        .accessibilityIdentifier("session.connect-button")
     }
 
     private var parameterSummary: String {
@@ -214,14 +247,20 @@ private struct SessionStatusBadge: View {
     let title: String
 
     var body: some View {
-        Label {
-            Text(title)
-        } icon: {
+        HStack(spacing: 6) {
             Image(systemName: symbolName)
                 .symbolRenderingMode(.hierarchical)
+                .accessibilityHidden(true)
+            Text(title)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
         }
-        .appFont(.control, weight: .medium)
+        .appFont(.callout, weight: .medium)
+        .padding(.horizontal, DesignTokens.compactSpacing)
+        .frame(minHeight: DesignTokens.toolbarIconTargetSize)
+        .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(color)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityState)
         .accessibilityIdentifier("session.connection-status")
@@ -258,6 +297,7 @@ private struct SessionStatusBadge: View {
 
 private struct AdvancedParametersPopover: View {
     @Binding var configuration: SerialConfiguration
+    @Environment(\.appFontScale) private var fontScale
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.standardSpacing) {
@@ -281,7 +321,9 @@ private struct AdvancedParametersPopover: View {
             }
             .accessibilityIdentifier("session.flow-control")
         }
-        .frame(width: 220)
+        .appFont(.control)
+        .frame(width: 220 * max(1, fontScale.multiplier))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.advanced-parameters")
     }
 }
@@ -329,6 +371,7 @@ private struct ReceiveConsole: View {
                     VStack(spacing: DesignTokens.compactSpacing) {
                         Image(systemName: "text.line.first.and.arrowtriangle.forward")
                             .appFont(.title)
+                            .accessibilityHidden(true)
                         Text(L10n.noRecords)
                             .appFont(.callout)
                     }
@@ -336,7 +379,7 @@ private struct ReceiveConsole: View {
                     .allowsHitTesting(false)
                 }
             }
-            .containerSurface()
+            .background(Color.consoleSurface)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("console.surface")
             .padding(.horizontal, DesignTokens.contentInset)
@@ -350,6 +393,34 @@ private struct ConsoleToolbar: View {
     @ObservedObject var model: SessionViewModel
 
     var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignTokens.standardSpacing) {
+                recordControls
+                displayOptions
+                Spacer(minLength: 0)
+                recordCount
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.compactSpacing) {
+                HStack {
+                    recordControls
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    displayOptions
+                    Spacer(minLength: 0)
+                    recordCount
+                }
+            }
+            .padding(.vertical, DesignTokens.compactSpacing)
+        }
+        .padding(.horizontal, DesignTokens.contentInset)
+        .frame(minHeight: DesignTokens.barHeight)
+        .appFont(.control)
+        .controlSize(.regular)
+        .lineLimit(1)
+    }
+
+    private var recordControls: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
             Text(L10n.records).appFont(.headline)
             ControlGroup {
@@ -372,25 +443,29 @@ private struct ConsoleToolbar: View {
             .frame(width: 120)
             .accessibilityLabel("接收显示格式")
             .accessibilityIdentifier("console.display-format")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var displayOptions: some View {
+        HStack(spacing: DesignTokens.standardSpacing) {
             Toggle(L10n.timestamp, isOn: $model.showsTimestamps)
-                .toggleStyle(.button)
-                .controlSize(.large)
-                .frame(minWidth: 66)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
                 .accessibilityIdentifier("console.timestamps")
             Toggle(L10n.follow, isOn: $model.followsLatest)
-                .toggleStyle(.button)
-                .controlSize(.large)
-                .frame(minWidth: 56)
+                .toggleStyle(.checkbox)
+                .controlSize(.small)
                 .accessibilityIdentifier("console.follow")
-            Spacer()
-            Text("\(model.visibleRecords.count) 条")
-                .foregroundStyle(.secondary)
-                .appFont(.caption)
         }
-        .padding(.horizontal, DesignTokens.contentInset)
-        .frame(height: DesignTokens.barHeight)
-        .padding(.top, DesignTokens.panelVerticalSpacing)
-        .background(.bar)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var recordCount: some View {
+        Text("\(model.visibleRecords.count) 条")
+            .foregroundStyle(.secondary)
+            .appFont(.callout)
+            .fixedSize(horizontal: true, vertical: false)
     }
 }
 
@@ -679,7 +754,7 @@ private struct ConsoleTextView: NSViewRepresentable {
                     attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: NSColor.secondaryLabelColor]
                 ))
             }
-            let directionColor: NSColor = line.direction == .received ? .systemGreen : .controlAccentColor
+            let directionColor: NSColor = line.direction == .received ? NSColor(Color.sessionConnected) : .controlAccentColor
             result.append(NSAttributedString(
                 string: line.direction.rawValue + " ",
                 attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: directionColor]
@@ -701,78 +776,74 @@ private struct SendEditor: View {
         VStack(spacing: 0) {
             SendToolbar(model: model)
 
-            HStack(alignment: .bottom, spacing: DesignTokens.standardSpacing) {
-                ZStack(alignment: .topLeading) {
-                    PlainTextEditor(
-                        text: $model.sendText,
-                        isEditable: model.isConnected,
-                        fontSize: DesignTokens.monoFontSize(scale: fontScale),
-                        accessibilityIdentifier: "send.editor"
-                    )
-                    .accessibilityLabel(L10n.send)
+            ZStack(alignment: .topLeading) {
+                PlainTextEditor(
+                    text: $model.sendText,
+                    isEditable: model.isConnected,
+                    fontSize: DesignTokens.monoFontSize(scale: fontScale),
+                    accessibilityIdentifier: "send.editor"
+                )
+                .accessibilityLabel(L10n.send)
 
-                    if model.sendText.isEmpty {
-                        Text(model.isConnected ? L10n.sendPlaceholder : L10n.connectToSend)
-                            .appFont(.mono)
-                            .foregroundStyle(.tertiary)
-                            .padding(PlainTextEditor.textInset)
-                            .allowsHitTesting(false)
-                    }
+                if model.sendText.isEmpty {
+                    Text(model.isConnected ? L10n.sendPlaceholder : L10n.connectToSend)
+                        .appFont(.mono)
+                        .foregroundStyle(.secondary)
+                        .padding(PlainTextEditor.textInset)
+                        .allowsHitTesting(false)
                 }
-                .frame(height: 96)
-                .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("send.surface")
-
-                Button(L10n.send, systemImage: "paperplane.fill") {
-                    model.sendCurrentText()
-                }
-                .buttonStyle(SendButtonStyle())
-                .keyboardShortcut(.return, modifiers: .command)
-                .disabled(!model.canSend)
-                .accessibilityIdentifier("send.button")
             }
+            .frame(height: DesignTokens.sendEditorHeight)
+            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("send.surface")
             .padding(.horizontal, DesignTokens.contentInset)
-            .padding(.vertical, DesignTokens.panelVerticalSpacing)
+
+            SendActions(model: model)
+                .padding(.horizontal, DesignTokens.contentInset)
+                .padding(.top, DesignTokens.compactSpacing)
         }
-        .background(Color.consoleSurface)
+        .padding(.bottom, DesignTokens.panelVerticalSpacing)
+        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("send.editor-container")
     }
 }
 
-private struct SendButtonStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .padding(.horizontal, 12)
-            .frame(minWidth: 78)
-            .frame(height: 96)
-            .foregroundStyle(.white)
-            .background(Color.accentColor, in: RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius))
-            .opacity(isEnabled ? (configuration.isPressed ? 0.75 : 1) : 0.5)
-            .contentShape(RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius))
-    }
-}
-
 private struct SendToolbar: View {
     @ObservedObject var model: SessionViewModel
+    @Environment(\.appFontScale) private var fontScale
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            controls(compact: false)
-            controls(compact: true)
+            HStack(spacing: DesignTokens.standardSpacing) {
+                formatControls
+                Spacer(minLength: 0)
+                autoSendStatus
+            }
+            VStack(alignment: .leading, spacing: DesignTokens.compactSpacing) {
+                HStack {
+                    formatControls
+                    Spacer(minLength: 0)
+                }
+                HStack {
+                    Spacer(minLength: 0)
+                    autoSendStatus
+                }
+            }
         }
+        .appFont(.control)
+        .controlSize(.regular)
+        .lineLimit(1)
         .padding(.horizontal, DesignTokens.contentInset)
-        .frame(height: DesignTokens.barHeight)
-        .background(.bar)
+        .padding(.vertical, DesignTokens.compactSpacing)
+        .frame(minHeight: DesignTokens.barHeight)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("send.toolbar")
     }
 
-    private func controls(compact: Bool) -> some View {
-        HStack(spacing: compact ? DesignTokens.compactSpacing / 2 : DesignTokens.compactSpacing) {
+    private var formatControls: some View {
+        HStack(spacing: DesignTokens.standardSpacing) {
             Text(L10n.send).appFont(.headline)
             Picker("", selection: $model.sendFormat) {
                 Text("ASCII").tag(DisplayFormat.ascii)
@@ -780,7 +851,7 @@ private struct SendToolbar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: compact ? 100 : 120)
+            .frame(width: 120 * max(1, fontScale.multiplier))
             .accessibilityLabel(L10n.sendFormat)
             .accessibilityIdentifier("send.format")
             Menu {
@@ -789,50 +860,114 @@ private struct SendToolbar: View {
                 Button("LF") { model.lineEnding = .lf }
                 Button("CRLF") { model.lineEnding = .crlf }
             } label: {
-                Text(compact ? model.lineEnding.shortLabel : "\(L10n.lineEnding) \(model.lineEnding.shortLabel)")
+                Text("\(L10n.lineEnding) \(model.lineEnding.shortLabel)")
             }
             .accessibilityLabel(L10n.lineEnding)
             .accessibilityIdentifier("send.line-ending")
             .accessibilityValue(model.lineEnding.shortLabel)
-            Spacer(minLength: 0)
-            if case .running(_, let remaining) = model.autoSendStatus {
-                Text(remaining.map { L10n.autoSendRemaining($0) } ?? L10n.autoSendRunning)
-                    .appFont(.caption)
-                    .foregroundStyle(Color.sessionConnected)
-                    .accessibilityIdentifier("auto-send.status")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private var autoSendStatus: some View {
+        if case .running(_, let remaining) = model.autoSendStatus {
+            Text(remaining.map { L10n.autoSendRemaining($0) } ?? L10n.autoSendRunning)
+                .appFont(.callout)
+                .foregroundStyle(Color.sessionConnected)
+                .fixedSize(horizontal: true, vertical: false)
+                .accessibilityIdentifier("auto-send.status")
+        }
+    }
+}
+
+private struct SendActions: View {
+    @ObservedObject var model: SessionViewModel
+    @Environment(\.appFontScale) private var fontScale
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: DesignTokens.compactSpacing) {
+                repeatControls
+                Spacer(minLength: DesignTokens.compactSpacing)
+                sendButton
             }
+            VStack(alignment: .leading, spacing: DesignTokens.compactSpacing) {
+                repeatControls
+                HStack {
+                    Spacer(minLength: 0)
+                    sendButton
+                }
+            }
+        }
+        .appFont(.control)
+        .controlSize(.regular)
+        .lineLimit(1)
+        .frame(minHeight: 32)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("send.actions")
+    }
+
+    private var repeatControls: some View {
+        HStack(spacing: DesignTokens.compactSpacing) {
             HStack(spacing: 4) {
-                TextField(L10n.autoSendInterval, value: $model.autoIntervalMilliseconds, format: .number)
+                TextField(L10n.autoSendInterval, value: $model.autoIntervalMilliseconds, format: .number.grouping(.never))
                     .textFieldStyle(.plain)
+                    .monospacedDigit()
                     .accessibilityLabel(L10n.autoSendInterval)
                     .accessibilityIdentifier("auto-send.interval")
                 Text(verbatim: "ms")
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
                     .allowsHitTesting(false)
             }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .frame(width: compact ? 80 : 96)
-            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius))
-            .overlay {
-                RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius)
-                    .stroke(Color(nsColor: .separatorColor))
-                    .allowsHitTesting(false)
-            }
+            .padding(.horizontal, DesignTokens.compactSpacing)
+            .frame(width: intervalFieldWidth)
+            .frame(minHeight: max(28, 28 * fontScale.multiplier))
+            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
             .help(L10n.autoSendInterval)
             TextField(L10n.autoSendCountPlaceholder, text: $model.autoRepetitionCountText)
                 .textFieldStyle(.roundedBorder)
-                .frame(width: compact ? 104 : 132)
+                .monospacedDigit()
+                .frame(width: 132 * max(1, fontScale.multiplier))
                 .accessibilityLabel(L10n.autoSendCount)
                 .accessibilityIdentifier("auto-send.count")
                 .help(L10n.autoSendUnlimitedHint)
             Button(model.isAutoSending ? L10n.autoSendStop : L10n.autoSendStart) {
                 model.isAutoSending ? model.stopAutoSend() : model.startEditorAutoSend()
             }
+            .fixedSize(horizontal: true, vertical: false)
             .disabled(!model.isAutoSending && !model.canSend)
             .accessibilityIdentifier("auto-send.toggle")
         }
-        .lineLimit(1)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var sendButton: some View {
+        Button { model.sendCurrentText() } label: {
+            HStack(spacing: DesignTokens.compactSpacing) {
+                Text(L10n.send)
+                Text(verbatim: "⌘↩")
+                    .opacity(0.75)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, DesignTokens.compactSpacing)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .fixedSize(horizontal: true, vertical: false)
+        .keyboardShortcut(.return, modifiers: .command)
+        .disabled(!model.canSend)
+        .accessibilityLabel(L10n.send)
+        .accessibilityIdentifier("send.button")
+    }
+
+    private var intervalFieldWidth: CGFloat {
+        let pointSize = AppFontRole.control.baseSize * fontScale.multiplier
+        let font = NSFont.monospacedDigitSystemFont(ofSize: pointSize, weight: .regular)
+        let digits = (String(model.autoIntervalMilliseconds) as NSString).size(withAttributes: [.font: font]).width
+        let unit = ("ms" as NSString).size(withAttributes: [.font: font]).width
+        return max(96 * max(1, fontScale.multiplier), ceil(digits + unit) + 2 * DesignTokens.compactSpacing + 12)
     }
 }
 
@@ -847,27 +982,35 @@ private struct PresetInspector: View {
                 Label(L10n.presets, systemImage: "list.bullet.rectangle")
                     .appFont(.headline)
                 Spacer()
-                Button("新增", systemImage: "plus") {
+                Button(L10n.newPreset, systemImage: "plus") {
                     editor = PresetEditorState()
                 }
                 .labelStyle(.iconOnly)
                 .accessibilityIdentifier("presets.add")
             }
-            .padding(.leading, DesignTokens.compactSpacing + 4)
-            .padding(.trailing, DesignTokens.contentInset + DesignTokens.compactSpacing + 4)
+            .padding(.horizontal, DesignTokens.contentInset)
             .frame(height: DesignTokens.barHeight)
-            .padding(.top, DesignTokens.panelVerticalSpacing)
-            .background(.bar)
 
             Group {
                 if model.presets.isEmpty {
-                    VStack(spacing: DesignTokens.compactSpacing) {
-                        ContentUnavailableView("暂无预设", systemImage: "tray", description: Text("新建后可单次发送或循环发送"))
-                        Text("预设检查器为空")
-                            .appFont(.caption)
+                    VStack(spacing: DesignTokens.standardSpacing) {
+                        Image(systemName: "tray")
+                            .appFont(.title)
                             .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("presets.placeholder")
+                            .accessibilityHidden(true)
+                        VStack(spacing: DesignTokens.compactSpacing) {
+                            Text(L10n.noPresets)
+                                .appFont(.headline)
+                                .accessibilityIdentifier("presets.placeholder")
+                            Text(L10n.presetEmptyDescription)
+                                .appFont(.callout)
+                                .foregroundStyle(.secondary)
+                                .multilineTextAlignment(.center)
+                        }
+                        Button(L10n.newPreset) { editor = PresetEditorState() }
+                            .accessibilityIdentifier("presets.empty-add")
                     }
+                    .padding(DesignTokens.contentInset)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     List(Array(model.presets.enumerated()), id: \.element.id) { index, preset in
@@ -877,15 +1020,16 @@ private struct PresetInspector: View {
                     .scrollContentBackground(.hidden)
                 }
             }
-            .containerSurface()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("presets.surface")
-            .padding(.leading, 0)
-            .padding(.trailing, DesignTokens.contentInset)
             .padding(.top, DesignTokens.panelVerticalSpacing)
             .padding(.bottom, DesignTokens.panelVerticalSpacing)
         }
         .frame(maxHeight: .infinity, alignment: .top)
+        .appFont(.control)
+        .background(Color.inspectorSurface)
+        .overlay(alignment: .leading) { Rectangle().fill(Color.panelSeparator).frame(width: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("presets.inspector")
         .sheet(item: $editor) { state in
@@ -896,7 +1040,28 @@ private struct PresetInspector: View {
     private func presetRow(_ preset: PresetSnapshot, isLast: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 6) {
-                Text(preset.name).appFont(.headline)
+                HStack {
+                    Text(preset.name)
+                        .appFont(.headline)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help(preset.name)
+                    Spacer(minLength: DesignTokens.compactSpacing)
+                    Menu {
+                        Button(L10n.editPreset) { editor = PresetEditorState(preset: preset) }
+                        Button(L10n.deletePreset, role: .destructive) { model.deletePreset(preset) }
+                            .accessibilityIdentifier("presets.delete.\(preset.id.uuidString)")
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .frame(width: 24, height: 24)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .accessibilityLabel(L10n.presetActions)
+                    .accessibilityIdentifier("presets.actions.\(preset.id.uuidString)")
+                }
                 Text(preset.content)
                     .appFont(.mono)
                     .lineLimit(2)
@@ -905,28 +1070,19 @@ private struct PresetInspector: View {
                     .help(preset.content)
                     .accessibilityIdentifier("presets.content.\(preset.id.uuidString)")
                 Text("\(preset.format.rawValue.uppercased()) · \(preset.lineEnding.rawValue.uppercased())")
-                    .appFont(.caption)
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
-                HStack(spacing: 8) {
-                    Button(model.isAutoSending ? "停止" : "循环") {
-                        model.isAutoSending ? model.stopAutoSend() : model.startPresetAutoSend(preset)
-                    }
-                    .disabled(!model.isConnected && !model.isAutoSending)
-                    Button("编辑") { editor = PresetEditorState(preset: preset) }
-                        .tint(.blue)
-                    Button(role: .destructive) { model.deletePreset(preset) } label: {
-                        Text("删除")
-                            .foregroundStyle(Color.red)
-                    }
-                        .accessibilityIdentifier("presets.delete.\(preset.id.uuidString)")
+                Button(model.isAutoSending ? L10n.autoSendStop : L10n.autoSendStart) {
+                    model.isAutoSending ? model.stopAutoSend() : model.startPresetAutoSend(preset)
                 }
-                .buttonStyle(.borderless)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(!model.isConnected && !model.isAutoSending)
             }
-            .padding(.vertical, DesignTokens.compactSpacing)
+            .padding(.vertical, DesignTokens.standardSpacing)
 
             if !isLast {
-                Divider()
-                    .padding(.horizontal, DesignTokens.compactSpacing)
+                Rectangle().fill(Color.panelSeparator).frame(height: 1)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -934,10 +1090,10 @@ private struct PresetInspector: View {
         .onTapGesture { sendPreset(preset) }
         .animation(.easeOut(duration: 0.16), value: recentlySentPresetID)
         .listRowSeparator(.hidden)
-        .listRowInsets(EdgeInsets(top: 0, leading: DesignTokens.compactSpacing + 4, bottom: 0, trailing: DesignTokens.compactSpacing + 4))
+        .listRowInsets(EdgeInsets(top: 0, leading: DesignTokens.contentInset, bottom: 0, trailing: DesignTokens.contentInset))
         .listRowBackground(Color.accentColor.opacity(recentlySentPresetID == preset.id ? 0.12 : 0))
         .contextMenu {
-            Button("删除", role: .destructive) { model.deletePreset(preset) }
+            Button(L10n.deletePreset, role: .destructive) { model.deletePreset(preset) }
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction { sendPreset(preset) }
@@ -983,8 +1139,10 @@ private struct PresetEditorSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: DesignTokens.standardSpacing) {
-            Text(state.presetID == nil ? "新建预设" : "编辑预设").appFont(.headline)
-            TextField("名称", text: $state.name).accessibilityIdentifier("presets.editor.name")
+            Text(state.presetID == nil ? "新建预设" : "编辑预设").appFont(.title3)
+            TextField("名称", text: $state.name)
+                .textFieldStyle(.roundedBorder)
+                .accessibilityIdentifier("presets.editor.name")
             Picker("格式", selection: $state.format) {
                 Text("ASCII").tag(DisplayFormat.ascii)
                 Text("HEX").tag(DisplayFormat.hex)
@@ -1013,7 +1171,12 @@ private struct PresetEditorSheet: View {
                 let formatted = HexInputFormatter.format(state.content)
                 if formatted != state.content { state.content = formatted }
             }
-            if let error { Text(error).appFont(.caption).foregroundStyle(Color.sessionError) }
+            if let error {
+                Text(error)
+                    .appFont(.callout)
+                    .foregroundStyle(Color.sessionError)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }
@@ -1028,50 +1191,103 @@ private struct PresetEditorSheet: View {
                 .accessibilityIdentifier("presets.editor.save")
             }
         }
-        .padding(24)
+        .appFont(.control)
+        .padding(DesignTokens.contentInset)
         .frame(width: 420)
     }
 }
 
 private struct SessionStatusBar: View {
     @ObservedObject var model: SessionViewModel
+    @State private var showsErrorDetails = false
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if let errorMessage {
+                HStack(alignment: .firstTextBaseline, spacing: DesignTokens.compactSpacing) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .accessibilityHidden(true)
+                    Text(errorMessage)
+                        .lineLimit(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Button(L10n.errorDetails) { showsErrorDetails = true }
+                        .buttonStyle(.borderless)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .accessibilityIdentifier("status.error-details")
+                        .popover(isPresented: $showsErrorDetails) {
+                            ScrollView {
+                                Text(errorMessage)
+                                    .appFont(.callout)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(DesignTokens.contentInset)
+                            }
+                            .frame(width: 440)
+                            .frame(minHeight: 80, maxHeight: 320)
+                        }
+                }
+                .foregroundStyle(Color.sessionError)
+                .padding(.vertical, DesignTokens.compactSpacing)
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("status.error")
+            }
+
+            statisticsRow
+        }
+        .appFont(.callout)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, DesignTokens.contentInset)
+        .background(Color.inspectorSurface)
+        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("session.status-bar")
+    }
+
+    private var statisticsRow: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
             Label(portSummary, systemImage: "cable.connector")
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(portSummary)
+                .layoutPriority(-1)
             Text("RX \(formattedBytes(model.statistics?.receivedByteCount ?? 0))")
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Color.sessionConnected)
                 .accessibilityIdentifier("status.rx")
                 .accessibilityValue("\(model.statistics?.receivedByteCount ?? 0)")
             Text("TX \(formattedBytes(model.statistics?.transmittedByteCount ?? 0))")
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("status.tx")
                 .accessibilityValue("\(model.statistics?.transmittedByteCount ?? 0)")
             Text("\(model.statistics?.recordCount ?? 0) 条 · \(formattedBytes(model.statistics?.storedByteCount ?? 0))")
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("status.records")
                 .accessibilityValue("\(model.statistics?.recordCount ?? 0)")
             if let statistics = model.statistics, statistics.truncationCount > 0 {
-                Text("已截断 \(statistics.truncationCount) 次").foregroundStyle(Color.sessionAttention)
+                Text("已截断 \(statistics.truncationCount) 次")
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(Color.sessionAttention)
             }
-            Spacer()
+            Spacer(minLength: 0)
             Label(logTitle, systemImage: "record.circle")
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(logColor)
                 .accessibilityIdentifier("status.log")
                 .accessibilityValue(logStateValue)
-            if let error = model.latestError {
-                Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(Color.sessionError)
-                    .lineLimit(1)
-                    .accessibilityIdentifier("status.error")
-            }
         }
-        .appFont(.subheadline)
-        .padding(.horizontal, DesignTokens.contentInset)
-        .frame(height: 28)
-        .background(.bar)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("session.status-bar")
+        .lineLimit(1)
+        .frame(minHeight: 28)
+    }
+
+    private var errorMessage: String? {
+        if let error = model.latestError { return error.localizedDescription }
+        if case .failed(let message) = model.logStatus { return message }
+        return nil
     }
 
     private var portSummary: String {
@@ -1083,7 +1299,7 @@ private struct SessionStatusBar: View {
         switch model.logStatus {
         case .inactive: L10n.logInactive
         case .recording: L10n.logRecording
-        case .failed: L10n.connectionError
+        case .failed: L10n.logFailed
         }
     }
 
@@ -1103,8 +1319,14 @@ private struct SessionStatusBar: View {
 
     private func formattedBytes(_ count: Int) -> String {
         if count < 1_024 { return "\(count) B" }
-        if count < 1_024 * 1_024 { return String(format: "%.1f KB", Double(count) / 1_024) }
-        return String(format: "%.1f MB", Double(count) / (1_024 * 1_024))
+        let units = ["KB", "MB", "GB", "TB", "PB", "EB"]
+        var value = Double(count) / 1_024
+        var index = 0
+        while value >= 1_024, index < units.count - 1 {
+            value /= 1_024
+            index += 1
+        }
+        return String(format: "%.1f %@", value, units[index])
     }
 }
 
@@ -1182,8 +1404,10 @@ private extension LineEnding {
 
 private extension View {
     func toolbarIconControl() -> some View {
-        controlSize(.large)
-            .imageScale(.large)
+        labelStyle(.iconOnly)
+            .appFont(.control)
+            .controlSize(.regular)
+            .imageScale(.medium)
             .frame(minWidth: DesignTokens.toolbarIconTargetSize, minHeight: DesignTokens.toolbarIconTargetSize)
     }
 }

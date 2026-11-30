@@ -72,7 +72,8 @@ extension View {
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .stroke(Color(nsColor: .separatorColor))
+                    .strokeBorder(Color.panelSeparator)
+                    .allowsHitTesting(false)
             }
     }
 }
@@ -81,7 +82,7 @@ enum DesignTokens {
     /// 8 pt grid: related controls 8, groups 16, sections/window content margin 20.
     static let compactSpacing: CGFloat = 8
     /// Shared vertical inset between console/send controls and their surfaces.
-    static let panelVerticalSpacing: CGFloat = 2
+    static let panelVerticalSpacing: CGFloat = 8
     static let standardSpacing: CGFloat = 16
     static let sectionSpacing: CGFloat = 20
     /// Single horizontal inset shared by every toolbar/panel/row so left edges align.
@@ -90,8 +91,10 @@ enum DesignTokens {
     static let barHeight: CGFloat = 44
     static let controlCornerRadius: CGFloat = 6
     static let containerCornerRadius: CGFloat = 10
-    static let toolbarPortPickerWidth: CGFloat = 360
+    static let toolbarPortPickerWidth: CGFloat = 280
     static let toolbarIconTargetSize: CGFloat = 32
+    static let inspectorWidth: CGFloat = 280
+    static let sendEditorHeight: CGFloat = 80
 
     /// Resolved monospaced point size for the console/editors given the global scale.
     static func monoFontSize(scale: AppFontScale) -> CGFloat {
@@ -100,8 +103,25 @@ enum DesignTokens {
 }
 
 extension Color {
-    static let sessionConnected = Color(red: 0.09, green: 0.50, blue: 0.24)
-    static let sessionAttention = Color(red: 0.71, green: 0.28, blue: 0.03)
-    static let sessionError = Color(red: 0.85, green: 0.18, blue: 0.13)
+    static let sessionConnected = statusColor(
+        light: NSColor(srgbRed: 0.09, green: 0.50, blue: 0.24, alpha: 1),
+        dark: NSColor(srgbRed: 0.40, green: 0.84, blue: 0.54, alpha: 1)
+    )
+    static let sessionAttention = statusColor(
+        light: NSColor(srgbRed: 0.71, green: 0.28, blue: 0.03, alpha: 1),
+        dark: NSColor(srgbRed: 0.98, green: 0.69, blue: 0.30, alpha: 1)
+    )
+    static let sessionError = statusColor(
+        light: NSColor(srgbRed: 0.85, green: 0.18, blue: 0.13, alpha: 1),
+        dark: NSColor(srgbRed: 1.00, green: 0.42, blue: 0.39, alpha: 1)
+    )
     static let consoleSurface = Color(nsColor: .textBackgroundColor)
+    static let inspectorSurface = Color(nsColor: .windowBackgroundColor)
+    static let panelSeparator = Color(nsColor: .separatorColor).opacity(0.5)
+
+    private static func statusColor(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        })
+    }
 }

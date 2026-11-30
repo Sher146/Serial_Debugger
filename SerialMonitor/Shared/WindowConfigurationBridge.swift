@@ -50,6 +50,7 @@ struct WindowMinimumSizeBridge: NSViewRepresentable {
         // macOS 26 SwiftUI windows default to a full-size content view, which
         // places the console and preset toolbars underneath the window toolbar.
         window.styleMask.remove(.fullSizeContentView)
+        window.titleVisibility = .hidden
         window.titlebarSeparatorStyle = .none
         window.contentMinSize = minimumSize
         window.isMovableByWindowBackground = true
@@ -144,6 +145,24 @@ struct UITestWindowPlacementBridge: NSViewRepresentable {
         context.coordinator.didPlace = true
 
         let target = NSScreen.screens[1].visibleFrame
+        let arguments = ProcessInfo.processInfo.arguments
+        if window.identifier?.rawValue.contains("SwiftUI.WindowGroup") == true,
+           let index = arguments.firstIndex(of: "-ui-testing-window-size"),
+           arguments.indices.contains(index + 1) {
+            let size: NSSize? = switch arguments[index + 1] {
+            case "minimum": NSSize(width: 980, height: 680)
+            case "default": NSSize(width: 1280, height: 760)
+            default: nil
+            }
+            if let size {
+                // Apply after SwiftUI's saved-window restoration has completed.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak window] in
+                    guard let window else { return }
+                    window.setContentSize(size)
+                    window.setFrameOrigin(NSPoint(x: target.minX + 40, y: target.maxY - window.frame.height - 40))
+                }
+            }
+        }
         var frame = window.frame
         frame.origin.x = target.minX + 40
         frame.origin.y = target.maxY - frame.height - 40

@@ -26,3 +26,24 @@ extension View {
         animation(.easeInOut(duration: 0.18), value: value)
     }
 }
+
+extension ToolbarContent {
+    @ToolbarContentBuilder
+    func sessionStatusToolbarBackground() -> some ToolbarContent {
+        if #available(macOS 26.0, *) {
+            self.sharedBackgroundVisibility(.hidden)
+                .sessionPrimaryToolbarVisibility()
+        } else {
+            self
+        }
+    }
+
+    @ToolbarContentBuilder
+    func sessionPrimaryToolbarVisibility() -> some ToolbarContent {
+        if #available(macOS 26.1, *) {
+            self.visibilityPriority(.high)
+        } else {
+            self
+        }
+    }
+}

@@ -211,6 +211,66 @@
         }
       }
     },
+    "presets.actions" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "预设操作"
+          }
+        }
+      }
+    },
+    "presets.delete" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "删除"
+          }
+        }
+      }
+    },
+    "presets.edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑"
+          }
+        }
+      }
+    },
+    "presets.empty-description" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "将常用指令保存在这里"
+          }
+        }
+      }
+    },
+    "presets.empty-title" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "暂无预设"
+          }
+        }
+      }
+    },
+    "presets.new" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "新建预设"
+          }
+        }
+      }
+    },
     "presets.placeholder" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -430,6 +490,26 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "请选择串口"
+          }
+        }
+      }
+    },
+    "status.error-details" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "错误详情"
+          }
+        }
+      }
+    },
+    "status.log-failed" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "记录失败"
           }
         }
       }

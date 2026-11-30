@@ -1,6 +1,6 @@
 # UI 测试与界面检查清单
 
-> 更新日期：2026-10-17。运行入口：`zsh Scripts/run-automated-tests.zsh`（含 UI）或
+> 更新日期：2026-11-24。运行入口：`zsh Scripts/run-automated-tests.zsh`（含 UI）或
 > `xcodebuild ... -only-testing:SerialMonitorUITests`。UI 场景由 `SessionScenarioClient`
 > 提供，替换真实串口，不访问硬件。
 
@@ -10,7 +10,7 @@
 |---|---|---|
 | 启动、端口选择器、连接/取消/断开 | `testLaunchShowsWorkspaceAndConnectsWithScenarioPort`、`testOpeningCanBeCancelled` | 覆盖 |
 | 设备移除错误可恢复 | `testDeviceRemovalShowsRecoverableError` | 覆盖 |
-| 最小窗口尺寸（1120×680） | `testMainWindowRespectsMinimumSize` | 覆盖 |
+| 最小窗口尺寸（980×680） | `testMainWindowRespectsMinimumSize` | 覆盖 |
 | 工具栏端口宽度与 32pt 图标命中区 | `testToolbarProvidesWidePortPickerAndLargeIconTargets` | 覆盖 |
 | 高速波特率选择（921,600） | `testToolbarSelectsHighSpeedBaudRate` | 覆盖 |
 | HEX 非法输入拦截与校验提示 | `testHexInputIsRejectedWithValidationError` | 覆盖 |
@@ -19,6 +19,8 @@
 | 预设新建、单次发送、删除 | `testPresetCanBeCreatedSentAndDeleted` | 覆盖 |
 | 日志开始/停止状态 | `testLoggingToggleReflectsRecordingState` | 覆盖 |
 | 自动发送循环启停 | `testAutoSendLoopCanStartAndStop` | 覆盖 |
+| 大字号下格式栏、循环参数与发送操作可用 | `testSendFormatAndActionsStayUsableWithLargeFont` | 覆盖 |
+| 预设与控制台不重叠、编辑器/操作栏左右对齐 | `testPresetAndSendSurfacesStayAligned`、`testWorkspaceAlignmentWithLargeFontAndValidationError` | 覆盖 |
 | 菜单/快捷键（⌘K 连接、⇧⌘P 暂停） | `testMenuShortcutsConnectAndTogglePause` | 覆盖 |
 | 核心控件可访问标签与取值 | `testCoreControlsExposeAccessibleLabelsAndValues` | 覆盖 |
 | 深色/浅色外观可用 | `testAppearanceModesKeepWorkspaceUsable` | 覆盖 |
@@ -84,6 +86,43 @@
 - **圆角**：`controlCornerRadius 6` / `containerCornerRadius 10`（仅两级）。
 - **字号**：`AppFontRole` 取 HIG macOS text styles —— title 17 / title3 15 / headline 13(半粗) / body 13 / callout 12 / subheadline 11 / caption 10 / mono 12 / control 13；仍随“全局字号”整体缩放。
 
+
+## 2026-11-24 视觉协调调整
+
+- 控制台与发送区使用连续的实色背景；移除控制台、预设内容区的大面积外框，用细分隔线与系统侧栏底色划分区域。
+- 顶部端口宽度收敛至 280pt，参数、辅助操作和连接状态分组；图标保留 32pt 命中区，连接后断开按钮使用次要样式。
+- 发送区按格式栏、80pt 编辑器、底部操作栏排列；循环参数与常规尺寸的“发送 ⌘↩”并列，替代原 96pt 高发送按钮。
+- 预设检查器收敛至 280pt，标题与行统一 20pt 边距；编辑、删除收进更多菜单，空态保留一组说明与“新建预设”入口。
+- 时间戳、跟随使用原生小型复选框；状态栏改为常规字重的辅助文字，状态色按浅色/深色外观分别定义。
+- 设置窗口沿用同一侧栏底色和底部细分隔线。
+
+自动化检查控件位置、状态值和操作入口；外观测试仅检查启动、连接并保存截图，没有断言标签文字完整性，也不能证明浅色外观实际生效。测试通过不代表视觉检查通过。
+
+### 连接状态文字溢出修正
+
+- 之前的连接状态截图中存在文字超出工具栏容器的问题，人工检查漏检。
+- 状态图标与文字改用显式 `HStack`，状态与连接按钮作为同一个自适应宽度的 `ToolbarItem`，避免原生工具栏按图标宽度分配状态标签空间。
+- 本次仅后台编译与离屏状态组件渲染，不启动占用桌面的 UI 自动化；实际窗口最小宽度下的原生工具栏显示仍待复核。
+
+### 整体布局复查
+
+使用实际视图源码、`SessionPreviewClient` 和隔离的偏好存储，在未显示的 `NSWindow` 中渲染；不激活窗口、不注入鼠标键盘、不访问串口。离屏画面位于 `TestArtifacts/UIReview-final/`，前后循环参数对比为 `interval-comparison.png`。
+
+| 发现或风险 | 处理 | 核对方式 |
+|---|---|---|
+| 间隔数字被固定 96pt 框裁切，与 ms 重叠 | 按实际数字和字号测量宽度，取消数字分组，单位保留独立宽度 | 复现并对比 10 位数字；补查 `Int.max` |
+| 特大字号下次数占位文字、发送控件可能挤压 | 输入框按字号留宽，按钮保留完整宽度，空间不足时分行 | 最小宽度、五档字号、长间隔与剩余次数 |
+| 长串口名、累计字节数、错误提示争抢状态栏 | 串口名中间省略；统计保留完整宽度；字节数扩展 GB/TB 等单位；错误单独显示两行并提供全文详情 | 长设备名、20 万记录、TB 级统计、截断次数与长错误文案 |
+| 长预设名无行数限制，导致卡片过高 | 名称最多两行，并提供完整名称提示；辅助信息统一为 callout | 特大字号、长名称与两行指令内容 |
+| 设置页只有标题/说明继承字号，正文控件保持原字号 | 根容器应用 control 字号，字号和外观使用草稿值即时预览 | 六个设置分组的浅色/深色、特大字号 |
+| 高级参数面板宽度固定、缺少统一字号 | 随字号增加面板宽度，显式继承 control 字号 | 特大字号离屏面板 |
+| 波特率值固定 68pt，较长数字可能裁切 | 值按内容计算宽度，保留最小宽度 | 代码及编译检查；原生工具栏仍待验证 |
+| 日志失败显示“连接错误” | 独立文案“记录失败”，错误区可查看日志错误详情 | 注入日志失败事件并核对离屏画面 |
+| 接收数据颜色与状态色不一致 | 接收方向使用同一套浅色/深色状态色 | 两种外观的主工作区画面 |
+
+核对包含：主工作区、暂停横幅、HEX 校验错误、连接错误、日志失败、预设编辑器、高级参数、六个设置分组。错误区加入两行上限后，长提示不再把离屏窗口高度撑大。
+
+边界：离屏窗口处于非激活状态，不能证明原生标题栏、工具栏玻璃、侧栏选中态、菜单展开、悬停/焦点和弹出详情的实际显示正确；这些项目未验收。本轮没有重新运行桌面 UI 自动化，也未以此前通过数量作为当前版本的视觉结论。
 
 ## 仅人工验证（本轮未自动化）
 

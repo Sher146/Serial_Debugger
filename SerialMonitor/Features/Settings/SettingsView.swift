@@ -32,7 +32,6 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     @ObservedObject private var model: SessionViewModel
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.colorScheme) private var colorScheme
     @State private var selection: SettingsSection? = .general
     @State private var draft: AppPreferences
     @State private var baseline: AppPreferences
@@ -63,7 +62,7 @@ struct SettingsView: View {
             .padding(.top, 44)
             .frame(width: 200)
             .frame(maxHeight: .infinity)
-            .background(colorScheme == .dark ? Color(white: 0.16) : Color(white: 0.94))
+            .background(Color.inspectorSurface)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.sidebar")
 
@@ -93,11 +92,13 @@ struct SettingsView: View {
             .padding(.top, 44)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+        .appFont(.control)
+        .background(Color.inspectorSurface)
         .frame(width: 760)
         .frame(minHeight: 560, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .vertical)
-        .preferredColorScheme(model.appearance.colorScheme)
-        .environment(\.appFontScale, model.fontScale)
+        .preferredColorScheme(draft.appearance.colorScheme)
+        .environment(\.appFontScale, draft.fontScale)
         .onAppear(perform: reloadDraft)
         .background(SettingsWindowConfigurationBridge())
         .background(UITestWindowPlacementBridge())
@@ -127,7 +128,8 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
-        .background(.bar)
+        .background(Color.consoleSurface)
+        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
     }
 
     private var general: some View {
@@ -154,7 +156,7 @@ struct SettingsView: View {
                 Button("恢复默认设置…", role: .destructive) { confirmsReset = true }
                     .accessibilityIdentifier("settings.reset")
                 Text("恢复默认只会在点击保存后生效。")
-                    .appFont(.caption)
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
             }
         }
@@ -227,7 +229,7 @@ struct SettingsView: View {
                     Text("128 MB").tag(128 * 1_024 * 1_024)
                 }
                 Text("降低上限会在保存后从最早记录开始裁剪，原始串口连接不会中断。")
-                    .appFont(.caption)
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
             }
         }
@@ -241,6 +243,8 @@ struct SettingsView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .foregroundStyle(.secondary)
+                        .help(model.logDirectoryDescription(for: draft))
+                        .textSelection(.enabled)
                 }
                 HStack {
                     Button("选择目录…") {
@@ -265,7 +269,7 @@ struct SettingsView: View {
                     Text("100 MB").tag(Optional(100 * 1_024 * 1_024))
                 }
                 Text("新策略只会在保存后应用于下一次开始的日志。")
-                    .appFont(.caption)
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
             }
         }
@@ -277,7 +281,7 @@ struct SettingsView: View {
                 Toggle("恢复上次串口配置", isOn: $draft.restoresLastConfiguration)
                 Toggle("恢复发送草稿和循环参数", isOn: $draft.restoresSendDraft)
                 Text("自动发送只恢复编辑草稿，启动时不会自动开始。")
-                    .appFont(.caption)
+                    .appFont(.callout)
                     .foregroundStyle(.secondary)
             }
             Section("默认串口参数") {
