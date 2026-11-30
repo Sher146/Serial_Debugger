@@ -97,7 +97,7 @@ struct SettingsView: View {
         .frame(width: 760)
         .frame(minHeight: 560, maxHeight: .infinity)
         .ignoresSafeArea(.container, edges: .vertical)
-        .preferredColorScheme(draft.appearance.colorScheme)
+        .sessionPreferredColorScheme(draft.appearance)
         .environment(\.appFontScale, draft.fontScale)
         .onAppear(perform: reloadDraft)
         .background(SettingsWindowConfigurationBridge())
@@ -316,15 +316,5 @@ struct SettingsView: View {
         let preferences = model.settingsDraft()
         draft = preferences
         baseline = preferences
-    }
-}
-
-extension AppAppearance {
-    var colorScheme: ColorScheme? {
-        switch self {
-        case .system: nil
-        case .light: .light
-        case .dark: .dark
-        }
     }
 }

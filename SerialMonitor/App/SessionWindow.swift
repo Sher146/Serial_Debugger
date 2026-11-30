@@ -97,7 +97,7 @@ struct SessionWindowView: View {
 
     var body: some View {
         SessionView(model: model)
-            .preferredColorScheme(model.appearance.colorScheme)
+            .sessionPreferredColorScheme(model.appearance)
             .environment(\.appFontScale, model.fontScale)
             .focusedSceneObject(model)
             .background(SessionWindowActivityBridge { registry.activate(model) })
