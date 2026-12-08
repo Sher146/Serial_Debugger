@@ -289,9 +289,32 @@ enum HexCodec {    static func decode(_ text: String, additionalSeparators: Char
         return result
     }
 
+    private static let uppercaseHexDigits: [UInt8] = Array("0123456789ABCDEF".utf8)
+    private static let lowercaseHexDigits: [UInt8] = Array("0123456789abcdef".utf8)
+
     static func encode(_ data: Data, presentation: HexPresentation = HexPresentation()) -> String {
-        let format = presentation.usesUppercase ? "%02X" : "%02x"
-        return data.map { String(format: format, $0) }.joined(separator: presentation.separator.value)
+        guard !data.isEmpty else { return "" }
+        let digits = presentation.usesUppercase ? uppercaseHexDigits : lowercaseHexDigits
+        let separatorByte: UInt8? = switch presentation.separator {
+        case .space: 0x20
+        case .none: nil
+        case .comma: 0x2C
+        }
+        let step = separatorByte == nil ? 2 : 3
+        var output = [UInt8]()
+        output.reserveCapacity(data.count * step - (separatorByte == nil ? 0 : 1))
+        data.withUnsafeBytes { rawBuffer in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            for index in 0..<bytes.count {
+                if let separatorByte, index > 0 {
+                    output.append(separatorByte)
+                }
+                let byte = bytes[index]
+                output.append(digits[Int(byte >> 4)])
+                output.append(digits[Int(byte & 0x0F)])
+            }
+        }
+        return String(decoding: output, as: UTF8.self)
     }
 }
 
@@ -482,6 +505,7 @@ actor RecordStore {
     private var maximumRecords: Int
     private var maximumBytes: Int
     private var entries: [IndexedCommunicationRecord] = []
+    private var headIndex = 0
     private var markers: [RecordMarker] = []
     private var nextSequence: UInt64 = 1
     private var storedByteCount = 0
@@ -510,20 +534,28 @@ actor RecordStore {
     }
 
     func updateSendResult(recordID: UUID, result: SendResult) -> CommunicationRecord? {
-        guard let index = entries.firstIndex(where: { $0.record.id == recordID }) else { return nil }
-        var updated = entries[index].record
-        updated.sendResult = result
-        entries[index] = IndexedCommunicationRecord(sequence: entries[index].sequence, record: updated)
-        return updated
+        var index = entries.count - 1
+        while index >= headIndex {
+            if entries[index].record.id == recordID {
+                var updated = entries[index].record
+                updated.sendResult = result
+                entries[index] = IndexedCommunicationRecord(sequence: entries[index].sequence, record: updated)
+                return updated
+            }
+            index -= 1
+        }
+        return nil
     }
 
     func allRecords() -> [CommunicationRecord] {
-        entries.map(\.record)
+        guard headIndex < entries.count else { return [] }
+        return entries[headIndex...].map(\.record)
     }
 
     func indexedRecords(afterSequence: UInt64? = nil) -> [IndexedCommunicationRecord] {
-        guard let afterSequence else { return entries }
-        var low = 0
+        guard headIndex < entries.count else { return [] }
+        guard let afterSequence else { return Array(entries[headIndex...]) }
+        var low = headIndex
         var high = entries.count
         while low < high {
             let mid = low + (high - low) / 2
@@ -542,7 +574,7 @@ actor RecordStore {
     }
 
     func oldestSequence() -> UInt64? {
-        entries.first?.sequence
+        headIndex < entries.count ? entries[headIndex].sequence : nil
     }
 
     @discardableResult
@@ -577,6 +609,7 @@ actor RecordStore {
 
     func clear() {
         entries.removeAll(keepingCapacity: true)
+        headIndex = 0
         markers.removeAll(keepingCapacity: true)
         storedByteCount = 0
         receivedByteCount = 0
@@ -591,7 +624,7 @@ actor RecordStore {
 
     func statistics() -> RecordStatistics {
         RecordStatistics(
-            recordCount: entries.count,
+            recordCount: entries.count - headIndex,
             storedByteCount: storedByteCount,
             receivedByteCount: receivedByteCount,
             transmittedByteCount: transmittedByteCount,
@@ -602,14 +635,26 @@ actor RecordStore {
 
     private func trimIfNeeded() {
         var removed = false
-        while entries.count > maximumRecords || storedByteCount > maximumBytes {
-            let removedEntry = entries.removeFirst()
-            storedByteCount -= removedEntry.record.rawBytes.count
+        while (entries.count - headIndex) > maximumRecords || storedByteCount > maximumBytes {
+            storedByteCount -= entries[headIndex].record.rawBytes.count
+            headIndex += 1
             removed = true
         }
         if removed {
             truncationCount += 1
             lastTruncatedAt = Date()
+            compactIfNeeded()
+        }
+    }
+
+    private func compactIfNeeded() {
+        guard headIndex > 0 else { return }
+        if headIndex == entries.count {
+            entries.removeAll(keepingCapacity: true)
+            headIndex = 0
+        } else if headIndex >= 4_096 || (headIndex >= 256 && headIndex * 2 >= entries.count) {
+            entries.removeFirst(headIndex)
+            headIndex = 0
         }
     }
 }

@@ -415,6 +415,10 @@ actor SessionCoordinator: SessionClient {
         case .disconnected, .closing, .error:
             return
         }
+        recordBatchTask?.cancel()
+        recordBatchTask = nil
+        statusFlushTask?.cancel()
+        statusFlushTask = nil
         receiveTask?.cancel()
         connectionEventTask?.cancel()
         txPumpTask?.cancel()
@@ -424,14 +428,14 @@ actor SessionCoordinator: SessionClient {
             await completeSend(queued.recordID, result: .failed(error))
         }
         resumePendingSendContinuations(with: .failed(error))
-        await flushPendingRecordEvents()
-        await logService.stop()
-        await logService.flushAndClose()
         await serialPort.close()
         await releasePortLease()
         latestError = error
         await transition(to: .error(error))
         await eventHub.publish(.latestErrorChanged(error))
+        await flushPendingRecordEvents()
+        await logService.stop()
+        await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
         await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
     }
 
@@ -441,28 +445,32 @@ actor SessionCoordinator: SessionClient {
         case .disconnected: wasActive = false
         default: wasActive = true
         }
-        if wasActive { await transition(to: .closing) }
+        recordBatchTask?.cancel()
+        recordBatchTask = nil
+        statusFlushTask?.cancel()
+        statusFlushTask = nil
         receiveTask?.cancel()
         connectionEventTask?.cancel()
         txPumpTask?.cancel()
+        if wasActive { await transition(to: .closing) }
         await stopAutoSend()
         let cancelled = await txQueue.cancelAll()
         for queued in cancelled {
             await completeSend(queued.recordID, result: .failed(.cancelled))
         }
         resumePendingSendContinuations(with: .failed(.cancelled))
-        await flushPendingRecordEvents()
-        if wasActive || publishDisconnected {
-            await logService.stop()
-            await logService.flushAndClose()
-        }
         await serialPort.close()
+        await releasePortLease()
         if wasActive {
             await transition(to: .disconnected)
         } else if publishDisconnected {
             await eventHub.publish(.stateChanged(.disconnected))
         }
-        await releasePortLease()
+        await flushPendingRecordEvents()
+        if wasActive || publishDisconnected {
+            await logService.stop()
+        }
+        await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
         await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
     }
 

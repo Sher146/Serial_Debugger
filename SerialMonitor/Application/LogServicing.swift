@@ -59,16 +59,26 @@ actor NullLogService: LogServicing {
 /// failure is isolated to the logger and surfaced through `currentStatus`; it
 /// never fails the session.
 actor FileLogService: LogServicing {
+    private static let writeBufferFlushThreshold = 16 * 1_024
+    private static let writeBufferFlushInterval: Duration = .milliseconds(250)
+
     private var handle: FileHandle?
     private var status: LogStatus = .inactive
     private var configuration: LogConfiguration?
     private var fileStem = ""
     private var rotationIndex = 0
     private var currentFileBytes = 0
+    private var writeBuffer = Data()
+    private var bufferFlushTask: Task<Void, Never>?
     private var pendingTextBytes: [UInt8] = []
     private var pendingTextTimestamp = Date.distantPast
     private var lastFileURL: URL?
     private var lastFileFormat: LogFileFormat?
+    private let jsonEncoder: JSONEncoder = {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }()
     private let textTimestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -80,6 +90,7 @@ actor FileLogService: LogServicing {
         await flushAndClose()
         self.configuration = configuration
         rotationIndex = 0
+        writeBuffer.removeAll(keepingCapacity: true)
         pendingTextBytes.removeAll(keepingCapacity: true)
         pendingTextTimestamp = .distantPast
         do {
@@ -107,21 +118,14 @@ actor FileLogService: LogServicing {
             switch configuration.fileFormat {
             case .ndjson:
                 let entry = NDJSONLogEntry(record: record)
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(entry) + Data([0x0A])
+                var data = try jsonEncoder.encode(entry)
+                data.append(0x0A)
                 try writeData(data)
             case .txt:
                 try appendText(record, configuration: configuration)
             }
         } catch {
-            if let activeHandle = self.handle {
-                try? activeHandle.close()
-            }
-            self.handle = nil
-            pendingTextBytes.removeAll(keepingCapacity: true)
-            pendingTextTimestamp = .distantPast
-            status = .failed(error.localizedDescription)
+            failLogging(error)
         }
     }
 
@@ -131,9 +135,8 @@ actor FileLogService: LogServicing {
             switch configuration.fileFormat {
             case .ndjson:
                 let entry = NDJSONMarkerEntry(timestamp: marker.timestamp, sequence: marker.sequence, label: marker.label)
-                let encoder = JSONEncoder()
-                encoder.dateEncodingStrategy = .iso8601
-                let data = try encoder.encode(entry) + Data([0x0A])
+                var data = try jsonEncoder.encode(entry)
+                data.append(0x0A)
                 try writeData(data)
             case .txt:
                 try flushPendingTextLine(configuration: configuration)
@@ -141,13 +144,7 @@ actor FileLogService: LogServicing {
                 try writeData(Data(line.utf8))
             }
         } catch {
-            if let activeHandle = self.handle {
-                try? activeHandle.close()
-            }
-            self.handle = nil
-            pendingTextBytes.removeAll(keepingCapacity: true)
-            pendingTextTimestamp = .distantPast
-            status = .failed(error.localizedDescription)
+            failLogging(error)
         }
     }
 
@@ -157,11 +154,15 @@ actor FileLogService: LogServicing {
     }
 
     func flushAndClose() async {
+        bufferFlushTask?.cancel()
+        bufferFlushTask = nil
         if handle != nil, let configuration, configuration.fileFormat == .txt {
             try? flushPendingTextLine(configuration: configuration)
         }
         pendingTextBytes.removeAll(keepingCapacity: true)
         pendingTextTimestamp = .distantPast
+        try? flushWriteBuffer()
+        writeBuffer.removeAll(keepingCapacity: true)
         guard let handle else { return }
         try? handle.synchronize()
         try? handle.close()
@@ -182,6 +183,7 @@ actor FileLogService: LogServicing {
         if let limit = configuration?.rotationMaximumBytes,
            currentFileBytes > 0,
            currentFileBytes + data.count > limit {
+            try flushWriteBuffer()
             if let activeHandle = self.handle {
                 try activeHandle.close()
             }
@@ -189,10 +191,52 @@ actor FileLogService: LogServicing {
             rotationIndex += 1
             try openNextFile()
         }
-        if let activeHandle = self.handle {
-            try activeHandle.write(contentsOf: data)
-        }
+        writeBuffer.append(data)
         currentFileBytes += data.count
+        if writeBuffer.count >= Self.writeBufferFlushThreshold {
+            try flushWriteBuffer()
+        } else {
+            scheduleBufferFlushIfNeeded()
+        }
+    }
+
+    private func flushWriteBuffer() throws {
+        bufferFlushTask?.cancel()
+        bufferFlushTask = nil
+        guard !writeBuffer.isEmpty, let activeHandle = handle else { return }
+        let pending = writeBuffer
+        writeBuffer.removeAll(keepingCapacity: true)
+        try activeHandle.write(contentsOf: pending)
+    }
+
+    private func scheduleBufferFlushIfNeeded() {
+        guard bufferFlushTask == nil else { return }
+        bufferFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.writeBufferFlushInterval)
+            guard !Task.isCancelled else { return }
+            await self?.flushWriteBufferSafely()
+        }
+    }
+
+    private func flushWriteBufferSafely() {
+        do {
+            try flushWriteBuffer()
+        } catch {
+            failLogging(error)
+        }
+    }
+
+    private func failLogging(_ error: Error) {
+        bufferFlushTask?.cancel()
+        bufferFlushTask = nil
+        writeBuffer.removeAll(keepingCapacity: true)
+        if let activeHandle = self.handle {
+            try? activeHandle.close()
+        }
+        self.handle = nil
+        pendingTextBytes.removeAll(keepingCapacity: true)
+        pendingTextTimestamp = .distantPast
+        status = .failed(error.localizedDescription)
     }
 
     private func appendText(_ record: CommunicationRecord, configuration: LogConfiguration) throws {
@@ -201,14 +245,19 @@ actor FileLogService: LogServicing {
                 pendingTextTimestamp = record.timestamp
             }
             pendingTextBytes.append(contentsOf: record.rawBytes)
-            while let newlineIndex = pendingTextBytes.firstIndex(of: 0x0A) {
-                let lineBytes = Data(pendingTextBytes[0..<newlineIndex])
-                pendingTextBytes.removeSubrange(0...newlineIndex)
+            var cursor = 0
+            while cursor < pendingTextBytes.count,
+                  let newlineIndex = pendingTextBytes[cursor...].firstIndex(of: 0x0A) {
+                let lineBytes = Data(pendingTextBytes[cursor..<newlineIndex])
+                cursor = newlineIndex + 1
                 let text = trimLineEndings(TextPayloadCodec.decodeForDisplay(lineBytes, encoding: configuration.textEncoding))
                 try writeTextLine(timestamp: pendingTextTimestamp, direction: .received, text: text)
-                if !pendingTextBytes.isEmpty {
+                if cursor < pendingTextBytes.count {
                     pendingTextTimestamp = record.timestamp
                 }
+            }
+            if cursor > 0 {
+                pendingTextBytes.removeFirst(cursor)
             }
             return
         }

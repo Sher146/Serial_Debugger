@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import XCTest
 @testable import SerialMonitor
 @testable import SerialCore
@@ -134,5 +135,50 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
         } catch let error as SerialError {
             XCTAssertEqual(error.category, .writeFailed)
         }
+    }
+
+    func testCloseCompletesPromptlyDuringContinuousPTYFlood() async throws {
+        let terminal = try PseudoTerminal()
+        let adapter = POSIXSerialPortAdapter()
+        defer {
+            terminal.closeMaster()
+            terminal.closeSlave()
+        }
+
+        // 将 master 设为非阻塞，避免停止灌流前 write 卡住测试线程。
+        let masterFlags = fcntl(terminal.master, F_GETFL)
+        _ = fcntl(terminal.master, F_SETFL, masterFlags | O_NONBLOCK)
+
+        try await adapter.open(configuration: SerialConfiguration(path: terminal.slavePath, baudRate: 115_200))
+        var iterator = (await adapter.incomingBytes()).makeAsyncIterator()
+
+        let stopFlood = OSAllocatedUnfairLock(initialState: false)
+        let masterFD = terminal.master
+        let floodTask = Task.detached(priority: .userInitiated) {
+            let payload = [UInt8](repeating: 0x41, count: 4_096)
+            while !stopFlood.withLock({ $0 }) {
+                let written = payload.withUnsafeBytes { Darwin.write(masterFD, $0.baseAddress, payload.count) }
+                if written <= 0 {
+                    usleep(100)
+                }
+            }
+        }
+
+        defer {
+            stopFlood.withLock { $0 = true }
+        }
+
+        let firstChunk = try await iterator.next()
+        XCTAssertNotNil(firstChunk)
+
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        await adapter.close()
+        let elapsed = startedAt.duration(to: clock.now)
+
+        stopFlood.withLock { $0 = true }
+        await floodTask.value
+
+        XCTAssertLessThan(elapsed, .milliseconds(500), "Expected close() during continuous PTY flood to complete promptly, took \(elapsed)")
     }
 }

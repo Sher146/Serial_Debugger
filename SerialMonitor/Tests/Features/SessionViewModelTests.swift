@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import SerialCore
 @testable import SerialMonitor
@@ -387,6 +388,82 @@ final class SessionViewModelTests: XCTestCase {
         let allowSend = await controller.router.isSendAllowed()
         XCTAssertFalse(allowSend)
         _ = windowA
+    }
+
+    func testConsoleFeedTrimKeepsIncrementalRenderPlanInsteadOfRebuilding() {
+        let feed = ConsoleFeedStore()
+        var planner = ConsoleRenderPlanner()
+        let key = "ascii|true|utf8|space|true|12.0|2.0"
+
+        // 初次渲染会初始化为 rebuild。
+        XCTAssertEqual(
+            planner.plan(renderKey: key, clearGeneration: feed.clearGeneration, trimmedOffset: feed.trimmedOffset, recordCount: feed.count),
+            .rebuild
+        )
+
+        // 持续追加超过 maximumRecords + slack（100 + 1,000 = 1,100），触发头部淘汰。
+        var didTrim = false
+        for batchIndex in 0..<25 {
+            let batch = (0..<50).map { offset in
+                CommunicationRecord(
+                    direction: .received,
+                    rawBytes: Data("line-\(batchIndex)-\(offset)\n".utf8),
+                    displayFormat: .ascii
+                )
+            }
+            feed.append(batch, maximumRecords: 100)
+            if feed.trimmedOffset > 0 { didTrim = true }
+
+            let action = planner.plan(
+                renderKey: key,
+                clearGeneration: feed.clearGeneration,
+                trimmedOffset: feed.trimmedOffset,
+                recordCount: feed.count
+            )
+            XCTAssertEqual(action, .append(localStart: feed.count - batch.count))
+        }
+        XCTAssertTrue(didTrim)
+
+        // 用户点击清空时触发 rebuild。
+        feed.clear()
+        XCTAssertEqual(
+            planner.plan(renderKey: key, clearGeneration: feed.clearGeneration, trimmedOffset: feed.trimmedOffset, recordCount: feed.count),
+            .rebuild
+        )
+    }
+
+    func testHighFrequencyFeedAndStatisticsDoNotInvalidateMainSessionViewModel() {
+        let viewModel = SessionViewModel(client: SessionClientStub())
+        // 首条记录会把 hasVisibleRecords 从 false 切到 true（触发一次发布）。
+        viewModel.consume(.recordsAppended([
+            CommunicationRecord(direction: .received, rawBytes: Data("init\n".utf8), displayFormat: .ascii)
+        ]))
+        XCTAssertTrue(viewModel.hasVisibleRecords)
+
+        var invalidations = 0
+        let cancellable = viewModel.objectWillChange.sink { _ in
+            invalidations += 1
+        }
+        defer { cancellable.cancel() }
+
+        for index in 0..<20 {
+            viewModel.consume(.recordsAppended([
+                CommunicationRecord(direction: .received, rawBytes: Data("pkt-\(index)\n".utf8), displayFormat: .ascii)
+            ]))
+            viewModel.consume(.statisticsChanged(RecordStatistics(
+                recordCount: index + 2,
+                storedByteCount: (index + 2) * 8,
+                receivedByteCount: (index + 2) * 8,
+                transmittedByteCount: 0,
+                truncationCount: 0,
+                lastTruncatedAt: nil
+            )))
+            viewModel.consume(.logStatusChanged(.inactive))
+        }
+
+        XCTAssertEqual(invalidations, 0)
+        XCTAssertEqual(viewModel.visibleRecords.count, 21)
+        XCTAssertEqual(viewModel.statistics?.recordCount, 21)
     }
 
     private func eventually(_ condition: () async -> Bool) async {

@@ -15,7 +15,7 @@ struct SessionView: View {
                 .layoutPriority(1)
                 .clipped()
 
-            SessionStatusBar(model: model, mcpStatus: mcpStatus)
+            SessionStatusBar(model: model, statisticsStore: model.statisticsStore, mcpStatus: mcpStatus)
         }
         .background(Color.consoleSurface)
         .background(WindowMinimumSizeBridge(minimumSize: NSSize(width: 980, height: 680)))
@@ -37,7 +37,7 @@ struct SessionView: View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    ReceiveConsole(model: model)
+                    ReceiveConsole(model: model, feed: model.consoleFeed)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                     SendEditor(model: model)
                 }
@@ -330,13 +330,14 @@ private struct AdvancedParametersPopover: View {
 
 private struct ReceiveConsole: View {
     @ObservedObject var model: SessionViewModel
+    @ObservedObject var feed: ConsoleFeedStore
     @Environment(\.appFontScale) private var fontScale
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        let revision = model.recordsRevision
+        let revision = feed.revision
         VStack(spacing: 0) {
-            ConsoleToolbar(model: model)
+            ConsoleToolbar(model: model, feed: feed)
 
             if model.isPaused {
                 HStack {
@@ -357,7 +358,9 @@ private struct ReceiveConsole: View {
 
             ZStack {
                 ConsoleTextView(
-                    records: model.visibleRecords,
+                    records: feed.records,
+                    trimmedOffset: feed.trimmedOffset,
+                    clearGeneration: feed.clearGeneration,
                     revision: revision,
                     format: model.receiveFormat,
                     showsTimestamp: model.showsTimestamps,
@@ -375,7 +378,7 @@ private struct ReceiveConsole: View {
                     }
                 )
 
-                if model.visibleRecords.isEmpty {
+                if feed.isEmpty {
                     VStack(spacing: DesignTokens.compactSpacing) {
                         Image(systemName: "text.line.first.and.arrowtriangle.forward")
                             .appFont(.title)
@@ -648,6 +651,7 @@ private struct ConsoleSearchField: NSViewRepresentable {
 
 private struct ConsoleToolbar: View {
     @ObservedObject var model: SessionViewModel
+    @ObservedObject var feed: ConsoleFeedStore
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -687,7 +691,7 @@ private struct ConsoleToolbar: View {
                     .help(model.isPaused ? L10n.resume : L10n.pause)
                 Button(L10n.clear, systemImage: "trash") { model.clearRecords() }
                     .toolbarIconControl()
-                    .disabled(model.visibleRecords.isEmpty)
+                    .disabled(feed.isEmpty)
                     .accessibilityIdentifier("console.clear")
                     .help(L10n.clear)
                 Button(L10n.find, systemImage: "magnifyingglass") { model.toggleSearch() }
@@ -723,7 +727,7 @@ private struct ConsoleToolbar: View {
     }
 
     private var recordCount: some View {
-        Text("\(model.visibleRecords.count) 条")
+        Text("\(feed.count) 条")
             .foregroundStyle(.secondary)
             .appFont(.callout)
             .fixedSize(horizontal: true, vertical: false)
@@ -773,15 +777,20 @@ private struct ConsoleLineAssembler {
         pendingBytes.append(contentsOf: record.rawBytes)
 
         var lines: [ConsoleLine] = []
-        while let newlineIndex = pendingBytes.firstIndex(of: 0x0A) {
-            let lineBytes = pendingBytes[0..<newlineIndex]
-            pendingBytes.removeSubrange(0...newlineIndex)
+        var cursor = 0
+        while cursor < pendingBytes.count,
+              let newlineIndex = pendingBytes[cursor...].firstIndex(of: 0x0A) {
+            let lineBytes = pendingBytes[cursor..<newlineIndex]
+            cursor = newlineIndex + 1
             let text = Self.trim(TextPayloadCodec.decodeForDisplay(Data(lineBytes), encoding: encoding))
             lines.append(ConsoleLine(timestamp: pendingTimestamp, direction: pendingDirection, source: nil, text: text))
-            if !pendingBytes.isEmpty {
+            if cursor < pendingBytes.count {
                 pendingTimestamp = record.timestamp
                 pendingDirection = .received
             }
+        }
+        if cursor > 0 {
+            pendingBytes.removeFirst(cursor)
         }
         return lines
     }
@@ -804,6 +813,8 @@ private struct ConsoleLineAssembler {
 /// native wrapping and cross-line selection/copy, and appends incrementally.
 private struct ConsoleTextView: NSViewRepresentable {
     let records: [CommunicationRecord]
+    let trimmedOffset: Int
+    let clearGeneration: Int
     let revision: Int
     let format: DisplayFormat
     let showsTimestamp: Bool
@@ -841,6 +852,8 @@ private struct ConsoleTextView: NSViewRepresentable {
         context.coordinator.onSearchSnapshotChanged = onSearchSnapshotChanged
         context.coordinator.update(
             records: records,
+            trimmedOffset: trimmedOffset,
+            clearGeneration: clearGeneration,
             format: format,
             showsTimestamp: showsTimestamp,
             textEncoding: textEncoding,
@@ -871,11 +884,10 @@ private struct ConsoleTextView: NSViewRepresentable {
         weak var textView: NSTextView?
         var onSearchSnapshotChanged: (@MainActor (ConsoleSearchSnapshot) -> Void)?
         private var assembler = ConsoleLineAssembler()
-        private var renderedCount = 0
-        private var lastRenderedID: UUID?
-        private var renderKey = ""
+        private var renderPlanner = ConsoleRenderPlanner()
         private var committedLength = 0
         private var scrollScheduled = false
+        private var lastFollowsLatest = false
         private var isSearchActive = false
         private var searchMatches: [NSRange] = []
         private var currentMatchIndex: Int?
@@ -886,8 +898,9 @@ private struct ConsoleTextView: NSViewRepresentable {
         private var lastReportedSnapshot: ConsoleSearchSnapshot?
         private var pendingSearchWorkItem: DispatchWorkItem?
         private var pendingSearchAnchorLocation: Int?
-        /// Soft cap on rendered characters; old text is trimmed from the top.
-        private let maximumCharacters = 2_000_000
+        /// Soft cap on rendered characters; trim moderate chunks from the top to avoid giant TextKit relayouts.
+        private let maximumCharacters = 800_000
+        private let trimmedRetentionCharacters = 600_000
         private let formatter: DateFormatter = {
             let formatter = DateFormatter()
             formatter.dateFormat = "HH:mm:ss.SSS"
@@ -896,6 +909,8 @@ private struct ConsoleTextView: NSViewRepresentable {
 
         func update(
             records: [CommunicationRecord],
+            trimmedOffset: Int,
+            clearGeneration: Int,
             format: DisplayFormat,
             showsTimestamp: Bool,
             textEncoding: TextEncodingPreference,
@@ -909,34 +924,40 @@ private struct ConsoleTextView: NSViewRepresentable {
             searchNavigation: ConsoleSearchNavigation
         ) {
             guard let textView else { return }
-            let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineSpacing = lineSpacing
-
             let key = "\(format.rawValue)|\(showsTimestamp)|\(textEncoding.rawValue)|\(hexPresentation.separator.rawValue)|\(hexPresentation.usesUppercase)|\(fontSize)|\(lineSpacing)"
-            let canAppend = key == renderKey
-                && records.count >= renderedCount
-                && (renderedCount == 0 || records[renderedCount - 1].id == lastRenderedID)
+            let action = renderPlanner.plan(
+                renderKey: key,
+                clearGeneration: clearGeneration,
+                trimmedOffset: trimmedOffset,
+                recordCount: records.count
+            )
 
             var didRebuild = false
             var didAppend = false
             var trimmedLength = 0
 
-            if canAppend {
-                if records.count > renderedCount {
-                    trimmedLength = append(
-                        Array(records[renderedCount...]),
-                        into: textView,
-                        font: font,
-                        paragraph: paragraph,
-                        format: format,
-                        showsTimestamp: showsTimestamp,
-                        textEncoding: textEncoding,
-                        hexPresentation: hexPresentation
-                    )
-                    didAppend = true
-                }
-            } else {
+            switch action {
+            case .none:
+                break
+            case .append(let localStart):
+                let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = lineSpacing
+                trimmedLength = append(
+                    records[localStart...],
+                    into: textView,
+                    font: font,
+                    paragraph: paragraph,
+                    format: format,
+                    showsTimestamp: showsTimestamp,
+                    textEncoding: textEncoding,
+                    hexPresentation: hexPresentation
+                )
+                didAppend = true
+            case .rebuild:
+                let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.lineSpacing = lineSpacing
                 trimmedLength = rebuild(
                     records,
                     into: textView,
@@ -947,12 +968,8 @@ private struct ConsoleTextView: NSViewRepresentable {
                     textEncoding: textEncoding,
                     hexPresentation: hexPresentation
                 )
-                renderKey = key
                 didRebuild = true
             }
-
-            renderedCount = records.count
-            lastRenderedID = records.last?.id
 
             updateSearch(
                 isPresented: isSearchPresented,
@@ -965,9 +982,10 @@ private struct ConsoleTextView: NSViewRepresentable {
                 into: textView
             )
 
-            if followsLatest {
+            if followsLatest && (didAppend || didRebuild || !lastFollowsLatest) {
                 scheduleScrollToEnd()
             }
+            lastFollowsLatest = followsLatest
         }
 
         private func updateSearch(
@@ -1217,8 +1235,7 @@ private struct ConsoleTextView: NSViewRepresentable {
         @discardableResult
         private func trimIfNeeded(_ storage: NSTextStorage) -> Int {
             guard storage.length > maximumCharacters else { return 0 }
-            // Trim to half the cap so the O(n) edit is amortized.
-            let target = storage.length - maximumCharacters / 2
+            let target = max(0, storage.length - trimmedRetentionCharacters)
             let string = storage.string as NSString
             var cut = target
             let searchRange = NSRange(location: target, length: min(4_096, string.length - target))
@@ -1261,7 +1278,7 @@ private struct ConsoleTextView: NSViewRepresentable {
         }
 
         private func append(
-            _ newRecords: [CommunicationRecord],
+            _ newRecords: ArraySlice<CommunicationRecord>,
             into textView: NSTextView,
             font: NSFont,
             paragraph: NSParagraphStyle,
@@ -1750,6 +1767,7 @@ private struct PresetEditorSheet: View {
 
 private struct SessionStatusBar: View {
     @ObservedObject var model: SessionViewModel
+    @ObservedObject var statisticsStore: SessionStatisticsStore
     var mcpStatus: MCPServerStatus = .stopped
     @State private var showsErrorDetails = false
 
@@ -1805,22 +1823,22 @@ private struct SessionStatusBar: View {
                 .truncationMode(.middle)
                 .help(portSummary)
                 .layoutPriority(-1)
-            Text("RX \(formattedBytes(model.statistics?.receivedByteCount ?? 0))")
+            Text("RX \(formattedBytes(statisticsStore.statistics?.receivedByteCount ?? 0))")
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(Color.sessionConnected)
                 .accessibilityIdentifier("status.rx")
-                .accessibilityValue("\(model.statistics?.receivedByteCount ?? 0)")
-            Text("TX \(formattedBytes(model.statistics?.transmittedByteCount ?? 0))")
+                .accessibilityValue("\(statisticsStore.statistics?.receivedByteCount ?? 0)")
+            Text("TX \(formattedBytes(statisticsStore.statistics?.transmittedByteCount ?? 0))")
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("status.tx")
-                .accessibilityValue("\(model.statistics?.transmittedByteCount ?? 0)")
-            Text("\(model.statistics?.recordCount ?? 0) 条 · \(formattedBytes(model.statistics?.storedByteCount ?? 0))")
+                .accessibilityValue("\(statisticsStore.statistics?.transmittedByteCount ?? 0)")
+            Text("\(statisticsStore.statistics?.recordCount ?? 0) 条 · \(formattedBytes(statisticsStore.statistics?.storedByteCount ?? 0))")
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("status.records")
-                .accessibilityValue("\(model.statistics?.recordCount ?? 0)")
-            if let statistics = model.statistics, statistics.truncationCount > 0 {
+                .accessibilityValue("\(statisticsStore.statistics?.recordCount ?? 0)")
+            if let statistics = statisticsStore.statistics, statistics.truncationCount > 0 {
                 Text("已截断 \(statistics.truncationCount) 次")
                     .fixedSize(horizontal: true, vertical: false)
                     .foregroundStyle(Color.sessionAttention)

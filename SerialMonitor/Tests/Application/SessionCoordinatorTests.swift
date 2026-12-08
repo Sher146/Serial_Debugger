@@ -1,3 +1,5 @@
+import Darwin
+import os
 import XCTest
 import SerialCore
 @testable import SerialMonitor
@@ -294,6 +296,98 @@ final class SessionCoordinatorTests: XCTestCase {
         let retriedState = await second.currentState()
         XCTAssertEqual(retriedState, .connected(configuration))
         await second.disconnect()
+    }
+
+    func testDisconnectStatePreemptsBackloggedRecordBatches() async throws {
+        let serial = MockSerialPort()
+        let coordinator = SessionCoordinator(serialPort: serial)
+        let stream = await coordinator.subscribe()
+        var iterator = stream.makeAsyncIterator()
+
+        // 排空初始快照（6 个初始事件）。
+        for _ in 0..<6 {
+            _ = await iterator.next()
+        }
+
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mock"))
+        // 排空 opening / latestErrorChanged(nil) / connected。
+        var sawConnected = false
+        for _ in 0..<5 {
+            if case .stateChanged(.connected) = await iterator.next() {
+                sawConnected = true
+                break
+            }
+        }
+        XCTAssertTrue(sawConnected)
+
+        // 消费端暂停拉取期间，连续注入多批记录制造积压。
+        for batch in 0..<4 {
+            for item in 0..<10 {
+                await serial.emitIncoming(Data([UInt8(batch), UInt8(item)]))
+            }
+            try await Task.sleep(for: .milliseconds(35))
+        }
+        try await waitUntil { await coordinator.recordsSnapshot().count == 40 }
+
+        await coordinator.disconnect()
+
+        // 断开控制状态必须优先于积压的数据批次到达。
+        let firstAfterDisconnect = await iterator.next()
+        let secondAfterDisconnect = await iterator.next()
+        XCTAssertEqual(firstAfterDisconnect, .stateChanged(.closing))
+        XCTAssertEqual(secondAfterDisconnect, .stateChanged(.disconnected))
+
+        // 所有积压的记录批次被合并成单次 .recordsAppended。
+        let coalescedBatch = await iterator.next()
+        if case .recordsAppended(let records) = coalescedBatch {
+            XCTAssertEqual(records.count, 40)
+        } else {
+            XCTFail("Expected coalesced .recordsAppended after disconnect states, got \(String(describing: coalescedBatch))")
+        }
+    }
+
+    func testDisconnectDuringContinuousPTYFloodCompletesPromptly() async throws {
+        let terminal = try PseudoTerminal()
+        let adapter = POSIXSerialPortAdapter()
+        defer {
+            terminal.closeMaster()
+            terminal.closeSlave()
+        }
+
+        let masterFlags = fcntl(terminal.master, F_GETFL)
+        _ = fcntl(terminal.master, F_SETFL, masterFlags | O_NONBLOCK)
+
+        let coordinator = SessionCoordinator(serialPort: adapter)
+        await coordinator.connect(configuration: SerialConfiguration(path: terminal.slavePath, baudRate: 115_200))
+
+        let stopFlood = OSAllocatedUnfairLock(initialState: false)
+        let masterFD = terminal.master
+        let floodTask = Task.detached(priority: .userInitiated) {
+            let payload = Data("FRAME 0123456789ABCDEF\r\n".utf8)
+            while !stopFlood.withLock({ $0 }) {
+                let written = payload.withUnsafeBytes { Darwin.write(masterFD, $0.baseAddress, payload.count) }
+                if written <= 0 {
+                    usleep(100)
+                }
+            }
+        }
+        defer { stopFlood.withLock { $0 = true } }
+
+        try await waitUntil(timeout: .seconds(2)) {
+            await coordinator.statisticsSnapshot().receivedByteCount > 0
+        }
+
+        let clock = ContinuousClock()
+        let startedAt = clock.now
+        await coordinator.disconnect()
+        let elapsed = startedAt.duration(to: clock.now)
+
+        stopFlood.withLock { $0 = true }
+        await floodTask.value
+
+        let state = await coordinator.currentState()
+        XCTAssertEqual(state, .disconnected)
+        XCTAssertLessThan(elapsed, .milliseconds(500), "Expected coordinator.disconnect() during PTY flood to complete promptly, took \(elapsed)")
     }
 
     private func waitUntil(

@@ -3,19 +3,122 @@ import Foundation
 import AppKit
 import SerialCore
 
+enum ConsoleRenderAction: Equatable {
+    case none
+    case append(localStart: Int)
+    case rebuild
+}
+
+/// 跟踪单调追加计数，使 `ConsoleFeedStore` 头部淘汰旧记录后依然走增量追加，
+/// 仅在显示配置变化、用户清空或单次跳过超出缓冲窗口时才重建整个文本存储。
+struct ConsoleRenderPlanner {
+    private(set) var renderKey = ""
+    private(set) var clearGeneration = -1
+    private(set) var renderedTotalCount = 0
+
+    mutating func plan(
+        renderKey key: String,
+        clearGeneration: Int,
+        trimmedOffset: Int,
+        recordCount: Int
+    ) -> ConsoleRenderAction {
+        let totalCount = trimmedOffset + recordCount
+        let canAppend = key == renderKey
+            && clearGeneration == self.clearGeneration
+            && renderedTotalCount >= trimmedOffset
+            && totalCount >= renderedTotalCount
+
+        if canAppend {
+            let localStart = renderedTotalCount - trimmedOffset
+            renderedTotalCount = totalCount
+            if localStart < recordCount {
+                return .append(localStart: localStart)
+            }
+            return .none
+        }
+
+        renderKey = key
+        self.clearGeneration = clearGeneration
+        renderedTotalCount = totalCount
+        return .rebuild
+    }
+}
+
+@MainActor
+final class ConsoleFeedStore: ObservableObject {
+    @Published private(set) var revision = 0
+    private(set) var records: [CommunicationRecord] = []
+    private(set) var trimmedOffset = 0
+    private(set) var clearGeneration = 0
+    private var recordIndexByID: [UUID: Int] = [:]
+
+    var isEmpty: Bool { records.isEmpty }
+    var count: Int { records.count }
+
+    func append(_ batch: [CommunicationRecord], maximumRecords: Int) {
+        guard !batch.isEmpty else { return }
+        for record in batch {
+            if let index = recordIndexByID[record.id] {
+                records[index] = record
+            } else {
+                recordIndexByID[record.id] = records.count
+                records.append(record)
+            }
+        }
+        trimIfNeeded(maximumRecords: maximumRecords)
+        revision &+= 1
+    }
+
+    func clear() {
+        records.removeAll(keepingCapacity: true)
+        recordIndexByID.removeAll(keepingCapacity: true)
+        trimmedOffset = 0
+        clearGeneration &+= 1
+        revision &+= 1
+    }
+
+    private func trimIfNeeded(maximumRecords: Int) {
+        let limit = max(1, maximumRecords)
+        // Trim in chunks so the O(n) removal is amortized instead of per record.
+        let slack = max(1_000, limit / 10)
+        guard records.count > limit + slack else { return }
+        let dropCount = records.count - limit
+        records.removeFirst(dropCount)
+        trimmedOffset += dropCount
+        recordIndexByID.removeAll(keepingCapacity: true)
+        for (index, record) in records.enumerated() {
+            recordIndexByID[record.id] = index
+        }
+    }
+}
+
+@MainActor
+final class SessionStatisticsStore: ObservableObject {
+    @Published private(set) var statistics: RecordStatistics?
+
+    func update(_ statistics: RecordStatistics) {
+        guard self.statistics != statistics else { return }
+        self.statistics = statistics
+    }
+}
+
 @MainActor
 final class SessionViewModel: ObservableObject {
     @Published private(set) var ports: [SerialPortDescriptor] = []
     @Published private(set) var sessionState: SessionState = .disconnected
-    /// Bumped once per received batch instead of publishing the whole array, so a
-    /// streaming device does not trigger one view update per record.
-    @Published private(set) var recordsRevision = 0
-    private(set) var visibleRecords: [CommunicationRecord] = []
-    private var recordIndexByID: [UUID: Int] = [:]
-    @Published private(set) var statistics: RecordStatistics?
+    /// 仅在“空 ↔ 非空”切换时发布，高频流式追加不触发整窗重绘。
+    @Published private(set) var hasVisibleRecords = false
+    /// 高频控制台数据流独立存储，仅由接收控制台与计数栏订阅，避免顶部工具栏（断开按钮）高频重绘。
+    let consoleFeed = ConsoleFeedStore()
+    /// 高频统计信息独立存储，仅由底部状态栏订阅。
+    let statisticsStore = SessionStatisticsStore()
     @Published private(set) var logStatus: LogStatus = .inactive
     @Published private(set) var autoSendStatus: AutoSendStatus = .inactive
     @Published private(set) var latestError: SessionError?
+
+    var recordsRevision: Int { consoleFeed.revision }
+    var visibleRecords: [CommunicationRecord] { consoleFeed.records }
+    var statistics: RecordStatistics? { statisticsStore.statistics }
     @Published private(set) var presets: [PresetSnapshot] = []
     @Published var configuration = SerialConfiguration(path: "") { didSet { persistIfNeeded() } }
     @Published var receiveFormat: DisplayFormat = .ascii { didSet { persistIfNeeded() } }
@@ -210,13 +313,21 @@ final class SessionViewModel: ObservableObject {
     func connectOrDisconnect() {
         switch sessionState {
         case .connected, .opening, .closing:
-            Task { await client.disconnect() }
+            if sessionState != .closing {
+                sessionState = .closing
+            }
+            Task.detached(priority: .userInitiated) { [client] in
+                await client.disconnect()
+            }
         case .disconnected, .error:
             guard !configuration.path.isEmpty else {
                 latestError = .validation(.invalidSetting(L10n.selectPort))
                 return
             }
-            Task { await client.connect(configuration: configuration) }
+            let configuration = self.configuration
+            Task.detached(priority: .userInitiated) { [client] in
+                await client.connect(configuration: configuration)
+            }
         }
     }
 
@@ -353,10 +464,11 @@ final class SessionViewModel: ObservableObject {
     }
 
     func clearRecords() {
-        visibleRecords.removeAll(keepingCapacity: true)
-        recordIndexByID.removeAll(keepingCapacity: true)
+        consoleFeed.clear()
         pausedRecordEvents.removeAll(keepingCapacity: true)
-        recordsRevision &+= 1
+        if hasVisibleRecords {
+            hasVisibleRecords = false
+        }
         Task { await client.clearRecords() }
     }
 
@@ -421,14 +533,16 @@ final class SessionViewModel: ObservableObject {
     func consume(_ event: SessionEvent) {
         switch event {
         case .portsChanged(let ports):
-            self.ports = ports
+            if self.ports != ports { self.ports = ports }
             if !configuration.path.isEmpty, !ports.contains(where: { $0.path == configuration.path }) {
                 configuration.path = ""
             }
             if configuration.path.isEmpty, let first = ports.first { configuration.path = first.path }
         case .stateChanged(let state):
-            sessionState = state
-            if let activeConfiguration = state.configuration { configuration = activeConfiguration }
+            if sessionState != state { sessionState = state }
+            if let activeConfiguration = state.configuration, configuration != activeConfiguration {
+                configuration = activeConfiguration
+            }
             if case .connected = state, autoStartLogging, case .inactive = logStatus {
                 startAutomaticLoggingIfPossible()
             }
@@ -439,41 +553,23 @@ final class SessionViewModel: ObservableObject {
                 applyRecords(records)
             }
         case .statisticsChanged(let statistics):
-            self.statistics = statistics
+            statisticsStore.update(statistics)
         case .logStatusChanged(let status):
-            logStatus = status
+            if logStatus != status { logStatus = status }
             if !isLogging { stopSecurityScopedDirectoryAccess() }
         case .autoSendStatusChanged(let status):
-            autoSendStatus = status
+            if autoSendStatus != status { autoSendStatus = status }
             if case .inactive = status { activePresetID = nil }
         case .latestErrorChanged(let error):
-            latestError = error
+            if latestError != error { latestError = error }
         }
     }
 
     private func applyRecords(_ batch: [CommunicationRecord]) {
         guard !batch.isEmpty else { return }
-        for record in batch {
-            if let index = recordIndexByID[record.id] {
-                visibleRecords[index] = record
-            } else {
-                recordIndexByID[record.id] = visibleRecords.count
-                visibleRecords.append(record)
-            }
-        }
-        trimVisibleRecordsIfNeeded()
-        recordsRevision &+= 1
-    }
-
-    private func trimVisibleRecordsIfNeeded() {
-        let limit = max(1, maximumRecords)
-        // Trim in chunks so the O(n) removal is amortized instead of per record.
-        let slack = max(1_000, limit / 10)
-        guard visibleRecords.count > limit + slack else { return }
-        visibleRecords.removeFirst(visibleRecords.count - limit)
-        recordIndexByID.removeAll(keepingCapacity: true)
-        for (index, record) in visibleRecords.enumerated() {
-            recordIndexByID[record.id] = index
+        consoleFeed.append(batch, maximumRecords: maximumRecords)
+        if !hasVisibleRecords, !consoleFeed.isEmpty {
+            hasVisibleRecords = true
         }
     }
 

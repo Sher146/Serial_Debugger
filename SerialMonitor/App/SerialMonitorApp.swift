@@ -78,7 +78,7 @@ private struct SessionCommands: Commands {
                 .disabled(model == nil)
             Button("清空记录") { model?.clearRecords() }
                 .keyboardShortcut(.delete, modifiers: .command)
-                .disabled(model?.visibleRecords.isEmpty != false)
+                .disabled(model?.hasVisibleRecords != true)
             Divider()
             Button(model?.showsPresets == true ? "隐藏预设" : "显示预设") {
                 model?.showsPresets.toggle()

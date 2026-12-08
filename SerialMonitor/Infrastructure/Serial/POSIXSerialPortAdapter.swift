@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import SerialCore
 
 typealias CustomBaudRateSetter = @Sendable (Int32, UInt64) -> Int32
@@ -29,7 +30,8 @@ public actor POSIXSerialPortAdapter: SerialPorting {
     private var incomingStream: AsyncThrowingStream<Data, Error>?
     private var eventContinuation: AsyncStream<SerialConnectionEvent>.Continuation?
     private var eventStream: AsyncStream<SerialConnectionEvent>?
-    private var readerTask: Task<Void, Never>?
+    private var reader: POSIXSerialReader?
+    private var pendingCloseTask: Task<Void, Never>?
     private let setCustomBaudRate: CustomBaudRateSetter
 
     public init() {
@@ -41,8 +43,12 @@ public actor POSIXSerialPortAdapter: SerialPorting {
     }
 
     deinit {
-        readerTask?.cancel()
-        if fileDescriptor >= 0 { Darwin.close(fileDescriptor) }
+        if let reader {
+            reader.stopNonBlocking()
+        } else if fileDescriptor >= 0 {
+            _ = tcflush(fileDescriptor, TCIOFLUSH)
+            Darwin.close(fileDescriptor)
+        }
     }
 
     public func availablePorts() async -> [SerialPortDescriptor] {
@@ -54,6 +60,11 @@ public actor POSIXSerialPortAdapter: SerialPorting {
     }
 
     public func open(configuration: SerialConfiguration) async throws {
+        if let pendingCloseTask {
+            await pendingCloseTask.value
+            self.pendingCloseTask = nil
+        }
+
         guard fileDescriptor < 0 else {
             throw SerialError(
                 category: .openFailed,
@@ -81,24 +92,38 @@ public actor POSIXSerialPortAdapter: SerialPorting {
         fileDescriptor = descriptor
         activePath = configuration.path
         makeStreams()
-        startReader()
+        startReader(descriptor: descriptor, path: configuration.path)
     }
 
     public func close() async {
-        readerTask?.cancel()
-        readerTask = nil
-
-        if fileDescriptor >= 0 {
-            Darwin.close(fileDescriptor)
-            fileDescriptor = -1
-        }
+        let activeReader = reader
+        reader = nil
+        let orphanDescriptor = activeReader == nil ? fileDescriptor : -1
+        fileDescriptor = -1
         activePath = nil
+
         incomingContinuation?.finish()
         eventContinuation?.finish()
         incomingContinuation = nil
         eventContinuation = nil
         incomingStream = nil
         eventStream = nil
+
+        if let activeReader {
+            let closeTask = Task {
+                await activeReader.stopAndClose()
+            }
+            pendingCloseTask = closeTask
+            await closeTask.value
+            if pendingCloseTask == closeTask {
+                pendingCloseTask = nil
+            }
+        } else if orphanDescriptor >= 0 {
+            _ = tcflush(orphanDescriptor, TCIOFLUSH)
+            Darwin.close(orphanDescriptor)
+        } else if let pendingCloseTask {
+            await pendingCloseTask.value
+        }
     }
 
     public func write(_ data: Data, deadline: ContinuousClock.Instant) async throws {
@@ -147,36 +172,16 @@ public actor POSIXSerialPortAdapter: SerialPorting {
         eventContinuation = eventPair.continuation
     }
 
-    private func startReader() {
-        readerTask?.cancel()
-        readerTask = Task { [weak self] in
-            guard let self else { return }
-            await self.readLoop()
-        }
-    }
-
-    private func readLoop() async {
-        var buffer = [UInt8](repeating: 0, count: 4_096)
-        while !Task.isCancelled, fileDescriptor >= 0 {
-            let count = Darwin.read(fileDescriptor, &buffer, buffer.count)
-            if count > 0 {
-                incomingContinuation?.yield(Data(buffer.prefix(Int(count))))
-                continue
-            }
-            if count == 0 || (count == -1 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                try? await Task.sleep(for: .milliseconds(5))
-                continue
-            }
-
-            let error = SerialError.fromErrno(errno, operation: "read", path: activePath)
-            if error.category == .deviceRemoved {
-                eventContinuation?.yield(.deviceRemoved)
-            } else {
-                eventContinuation?.yield(.driverError(error.message))
-            }
-            incomingContinuation?.finish(throwing: error)
-            return
-        }
+    private func startReader(descriptor: Int32, path: String) {
+        guard let incomingContinuation, let eventContinuation else { return }
+        let newReader = POSIXSerialReader(
+            fileDescriptor: descriptor,
+            path: path,
+            incomingContinuation: incomingContinuation,
+            eventContinuation: eventContinuation
+        )
+        reader = newReader
+        newReader.start()
     }
 
     private func configure(_ descriptor: Int32, with configuration: SerialConfiguration) throws {
@@ -270,5 +275,161 @@ public actor POSIXSerialPortAdapter: SerialPorting {
         case 230_400: return speed_t(B230400)
         default: return nil
         }
+    }
+}
+
+/// 在独立串行队列上以 `DispatchSourceRead` 事件驱动读取串口，避免阻塞 `POSIXSerialPortAdapter`
+/// 的 Actor 执行器；并在 `cancelHandler` 中安全关闭文件描述符。
+private final class POSIXSerialReader: @unchecked Sendable {
+    private static let maxBytesPerTurn = 32_768
+
+    private let fileDescriptor: Int32
+    private let path: String
+    private let incomingContinuation: AsyncThrowingStream<Data, Error>.Continuation
+    private let eventContinuation: AsyncStream<SerialConnectionEvent>.Continuation
+    private let queue = DispatchQueue(label: "com.serialmonitor.posix-reader", qos: .userInitiated)
+    private let source: DispatchSourceRead
+    private let stopped = OSAllocatedUnfairLock(initialState: false)
+
+    // 以下状态仅在串行 `queue` 上访问。
+    private var readBuffer = [UInt8](repeating: 0, count: 4_096)
+    private var isSuspended = false
+    private var isCancelled = false
+    private var isClosed = false
+    private var closeContinuations: [CheckedContinuation<Void, Never>] = []
+
+    init(
+        fileDescriptor: Int32,
+        path: String,
+        incomingContinuation: AsyncThrowingStream<Data, Error>.Continuation,
+        eventContinuation: AsyncStream<SerialConnectionEvent>.Continuation
+    ) {
+        self.fileDescriptor = fileDescriptor
+        self.path = path
+        self.incomingContinuation = incomingContinuation
+        self.eventContinuation = eventContinuation
+        self.source = DispatchSource.makeReadSource(fileDescriptor: fileDescriptor, queue: queue)
+
+        let fd = fileDescriptor
+        source.setEventHandler { [weak self] in
+            self?.handleReadableOnQueue()
+        }
+        source.setCancelHandler { [weak self] in
+            _ = tcflush(fd, TCIOFLUSH)
+            Darwin.close(fd)
+            guard let self else { return }
+            self.isClosed = true
+            let pending = self.closeContinuations
+            self.closeContinuations.removeAll()
+            for continuation in pending {
+                continuation.resume()
+            }
+        }
+    }
+
+    func start() {
+        source.resume()
+    }
+
+    func stopAndClose() async {
+        markStopped()
+        await withCheckedContinuation { continuation in
+            queue.async {
+                if self.isClosed {
+                    continuation.resume()
+                    return
+                }
+                self.closeContinuations.append(continuation)
+                self.cancelSourceOnQueue()
+            }
+        }
+    }
+
+    func stopNonBlocking() {
+        markStopped()
+        queue.async {
+            self.cancelSourceOnQueue()
+        }
+    }
+
+    private func isStopped() -> Bool {
+        stopped.withLock { $0 }
+    }
+
+    private func markStopped() {
+        stopped.withLock { $0 = true }
+    }
+
+    private func handleReadableOnQueue() {
+        guard !isStopped(), !isCancelled else { return }
+
+        var chunk = Data()
+        var sawEOF = false
+
+        while !isStopped(), chunk.count < Self.maxBytesPerTurn {
+            let count = readBuffer.withUnsafeMutableBytes { pointer -> Int in
+                guard let base = pointer.baseAddress else { return 0 }
+                return Darwin.read(fileDescriptor, base, pointer.count)
+            }
+            if count > 0 {
+                chunk.append(contentsOf: readBuffer[0..<count])
+                continue
+            }
+            if count == 0 {
+                sawEOF = true
+                break
+            }
+            let code = errno
+            if code == EAGAIN || code == EWOULDBLOCK || code == EINTR {
+                break
+            }
+
+            if !chunk.isEmpty {
+                incomingContinuation.yield(chunk)
+                chunk.removeAll(keepingCapacity: false)
+            }
+            if !isStopped() {
+                let error = SerialError.fromErrno(code, operation: "read", path: path)
+                if error.category == .deviceRemoved {
+                    eventContinuation.yield(.deviceRemoved)
+                } else {
+                    eventContinuation.yield(.driverError(error.message))
+                }
+                incomingContinuation.finish(throwing: error)
+                markStopped()
+                cancelSourceOnQueue()
+            }
+            return
+        }
+
+        if !chunk.isEmpty {
+            incomingContinuation.yield(chunk)
+            return
+        }
+
+        if sawEOF, !isStopped() {
+            backoffOnQueue()
+        }
+    }
+
+    private func backoffOnQueue() {
+        guard !isCancelled, !isSuspended else { return }
+        isSuspended = true
+        source.suspend()
+        queue.asyncAfter(deadline: .now() + .milliseconds(5)) { [weak self] in
+            guard let self, !self.isCancelled, self.isSuspended else { return }
+            self.isSuspended = false
+            self.source.resume()
+        }
+    }
+
+    private func cancelSourceOnQueue() {
+        guard !isCancelled else { return }
+        isCancelled = true
+        if isSuspended {
+            isSuspended = false
+            source.resume()
+        }
+        source.cancel()
     }
 }

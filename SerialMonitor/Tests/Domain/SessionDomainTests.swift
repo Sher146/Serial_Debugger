@@ -126,6 +126,28 @@ final class SessionDomainTests: XCTestCase {
         XCTAssertEqual(cleared.transmittedByteCount, 0)
     }
 
+    func testRecordStoreCompactsAfterRepeatedTrimsAndPreservesSequenceQueries() async {
+        let store = RecordStore(maximumRecords: 100, maximumBytes: 1_000_000)
+        for index in 0..<10_000 {
+            let byte = UInt8(index & 0xFF)
+            await store.append(CommunicationRecord(direction: .received, rawBytes: Data([byte]), displayFormat: .hex))
+        }
+
+        let stats = await store.statistics()
+        let records = await store.allRecords()
+        let oldest = await store.oldestSequence()
+        let latest = await store.latestSequence()
+        let tail = await store.indexedRecords(afterSequence: 9_995)
+
+        XCTAssertEqual(stats.recordCount, 100)
+        XCTAssertEqual(records.count, 100)
+        XCTAssertEqual(stats.storedByteCount, 100)
+        XCTAssertEqual(stats.truncationCount, 9_900)
+        XCTAssertEqual(oldest, 9_901)
+        XCTAssertEqual(latest, 10_000)
+        XCTAssertEqual(tail.map(\.sequence), [9_996, 9_997, 9_998, 9_999, 10_000])
+    }
+
     func testSafeFileNameRemovesPathSeparators() {
         XCTAssertEqual(SafeFileName.sanitize(" ../诊断/日志:1 "), "..-诊断-日志-1")
     }
