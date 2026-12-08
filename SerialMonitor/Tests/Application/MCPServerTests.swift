@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 import SerialCore
 @testable import SerialMonitor
@@ -382,6 +383,88 @@ final class MCPServerTests: XCTestCase {
         let writes = await port.writes()
         XCTAssertTrue(writes.isEmpty)
 
+        await coordinator.shutdown()
+    }
+
+    func testLocalMCPHTTPServerEnforcesReadTimeoutConnectionCapAndStopCancellation() async throws {
+        // 1. Slow/incomplete HTTP header times out and releases activeConnections.
+        let router = MCPProtocolRouter(catalog: MCPSessionCatalog())
+        let server = LocalMCPHTTPServer(router: router, maxActiveConnections: 2, readTimeoutSeconds: 0.25)
+        let statusBox = StatusRecorder()
+        await server.setStatusHandler { status in
+            Task { await statusBox.record(status) }
+        }
+        await server.start(port: 0, authToken: "tok")
+        try await waitUntil { await statusBox.runningPort() != nil }
+        let port = try XCTUnwrap(await statusBox.runningPort())
+        let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port)))
+        let clientQueue = DispatchQueue(label: "test.mcp.slowloris")
+
+        // Open 3 connections sending incomplete headers; cap is 2.
+        var clients: [NWConnection] = []
+        for _ in 0..<3 {
+            let conn = NWConnection(host: .ipv4(.loopback), port: nwPort, using: .tcp)
+            conn.start(queue: clientQueue)
+            conn.send(content: Data("GET /health HTTP/1.1\r\nHost: 127.0.0.1".utf8), completion: .idempotent)
+            clients.append(conn)
+        }
+        try await Task.sleep(for: .milliseconds(80))
+        let peakCount = await server.activeConnectionCount()
+        XCTAssertLessThanOrEqual(peakCount, 2)
+
+        // Wait past readTimeoutSeconds; all slow connections must be reaped.
+        try await waitUntil { await server.activeConnectionCount() == 0 }
+        for conn in clients { conn.cancel() }
+
+        // 2. Stopping server while an in-flight wait_for_output is running cancels the connection promptly.
+        let mockPort = MockSerialPort()
+        await mockPort.setPorts([SerialPortDescriptor(path: "/dev/cu.mcp-stop", displayName: "cu.mcp-stop")])
+        let coordinator = SessionCoordinator(serialPort: mockPort)
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mcp-stop", baudRate: 115_200))
+        let catalog = MCPSessionCatalog()
+        await catalog.register(
+            id: "win-1",
+            backend: coordinator,
+            displayContext: MCPSessionDisplayContext(
+                portPath: "/dev/cu.mcp-stop",
+                portName: "cu.mcp-stop",
+                baudRate: 115_200,
+                receiveFormat: .ascii,
+                textEncoding: .utf8,
+                hexPresentation: HexPresentation()
+            )
+        )
+        let waitRouter = MCPProtocolRouter(catalog: catalog)
+        let waitServer = LocalMCPHTTPServer(router: waitRouter)
+        let waitBox = StatusRecorder()
+        await waitServer.setStatusHandler { status in
+            Task { await waitBox.record(status) }
+        }
+        await waitServer.start(port: 0, authToken: "tok")
+        try await waitUntil { await waitBox.runningPort() != nil }
+        let waitPort = try XCTUnwrap(await waitBox.runningPort())
+
+        let urlSession = URLSession(configuration: .ephemeral)
+        defer { urlSession.invalidateAndCancel() }
+        var waitReq = URLRequest(url: try XCTUnwrap(URL(string: "http://127.0.0.1:\(waitPort)/mcp")))
+        waitReq.httpMethod = "POST"
+        waitReq.setValue("Bearer tok", forHTTPHeaderField: "Authorization")
+        waitReq.httpBody = Data("""
+        {"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"wait_for_output","arguments":{"pattern":"NEVER_MATCH","timeout_ms":30000}}}
+        """.utf8)
+
+        let inFlightTask = Task {
+            try? await urlSession.data(for: waitReq)
+        }
+        try await waitUntil { await waitServer.activeConnectionCount() == 1 }
+
+        await waitServer.stop()
+        let remaining = await waitServer.activeConnectionCount()
+        XCTAssertEqual(remaining, 0)
+        // Client request should terminate promptly due to server closing the connection.
+        _ = await inFlightTask.value
+
+        await server.stop()
         await coordinator.shutdown()
     }
 
