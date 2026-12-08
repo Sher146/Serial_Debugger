@@ -166,6 +166,47 @@ final class MCPServerTests: XCTestCase {
         await coordinator.shutdown()
     }
 
+    func testMCPWaitForOutputImmediateMatchDoesNotLeakSubscribers() async throws {
+        let port = MockSerialPort()
+        await port.setPorts([SerialPortDescriptor(path: "/dev/cu.mcp-wait", displayName: "cu.mcp-wait")])
+        let coordinator = SessionCoordinator(serialPort: port)
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mcp-wait", baudRate: 115_200))
+        await port.emitIncoming(Data("BOOT READY\r\n".utf8))
+        for _ in 0..<100 {
+            if await coordinator.recordsSnapshot().count == 1 { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        let catalog = MCPSessionCatalog()
+        await catalog.register(
+            id: "win-1",
+            backend: coordinator,
+            displayContext: MCPSessionDisplayContext(
+                portPath: "/dev/cu.mcp-wait",
+                portName: "cu.mcp-wait",
+                baudRate: 115_200,
+                receiveFormat: .ascii,
+                textEncoding: .utf8,
+                hexPresentation: HexPresentation()
+            )
+        )
+        let router = MCPProtocolRouter(catalog: catalog, allowSend: false, serverVersion: "1.0.9")
+
+        for _ in 0..<5 {
+            let result = try await callTool(router, name: "wait_for_output", arguments: [
+                "pattern": .string("BOOT READY"),
+                "timeout_ms": .int(1_000)
+            ])
+            XCTAssertEqual(result.isError, false)
+            XCTAssertEqual(result.json["matched"]?.boolValue, true)
+        }
+
+        let activeSubscribers = await coordinator.activeSubscriberCount()
+        XCTAssertEqual(activeSubscribers, 0, "Normal wait_for_output completions must release SessionEventHub mailboxes")
+
+        await coordinator.shutdown()
+    }
+
     func testMCPHTTPCodecSecurityAndServerRouting() async {
         XCTAssertTrue(MCPHTTPCodec.isAllowedHost("127.0.0.1:47321"))
         XCTAssertTrue(MCPHTTPCodec.isAllowedHost("localhost:47321"))

@@ -31,6 +31,8 @@ actor SessionCoordinator: SessionClient {
     private var pendingRecordEvents: [CommunicationRecord] = []
     private var recordBatchTask: Task<Void, Never>?
     private var statusFlushTask: Task<Void, Never>?
+    private var pendingLogStopTask: Task<Void, Never>?
+    private var lastPublishedLogStatus: LogStatus = .inactive
     private let statusFlushInterval: Duration = .milliseconds(100)
 
     init(
@@ -88,6 +90,11 @@ actor SessionCoordinator: SessionClient {
 
     func connect(configuration: SerialConfiguration) async {
         await disconnectCurrentSession(publishDisconnected: false)
+        await awaitPendingLogStop()
+        if case .recording = await logService.currentStatus() {
+            await stopLoggingSerialized()
+        }
+        await publishLogStatus(await logService.currentStatus(), force: false)
 
         if let portLeases {
             guard await portLeases.acquire(configuration.path, owner: leaseOwner) else {
@@ -158,13 +165,14 @@ actor SessionCoordinator: SessionClient {
     }
 
     func startLogging(configuration: LogConfiguration) async {
+        await awaitPendingLogStop()
         await logService.start(configuration: configuration)
-        await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
+        await publishLogStatus(await logService.currentStatus(), force: true)
     }
 
     func stopLogging() async {
-        await logService.stop()
-        await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
+        await stopLoggingSerialized()
+        await publishLogStatus(await logService.currentStatus(), force: true)
     }
 
     private func enqueueSend(_ request: SendRequest, waitForCompletion: Bool) async -> SendResult? {
@@ -260,6 +268,10 @@ actor SessionCoordinator: SessionClient {
 
     func currentLogStatus() async -> LogStatus {
         await logService.currentStatus()
+    }
+
+    func activeSubscriberCount() async -> Int {
+        await eventHub.activeSubscriberCount()
     }
 
     func sendForMCP(_ request: SendRequest) async -> SendResult {
@@ -386,7 +398,35 @@ actor SessionCoordinator: SessionClient {
         statusFlushTask?.cancel()
         statusFlushTask = nil
         await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
-        await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
+        await publishLogStatus(await logService.currentStatus(), force: false)
+    }
+
+    private func publishLogStatus(_ status: LogStatus, force: Bool) async {
+        guard force || status != lastPublishedLogStatus else { return }
+        lastPublishedLogStatus = status
+        await eventHub.publish(.logStatusChanged(status))
+    }
+
+    private func stopLoggingSerialized() async {
+        if let existing = pendingLogStopTask {
+            await existing.value
+            return
+        }
+        let logService = self.logService
+        let task = Task {
+            await logService.stop()
+        }
+        pendingLogStopTask = task
+        await task.value
+        if pendingLogStopTask == task {
+            pendingLogStopTask = nil
+        }
+    }
+
+    private func awaitPendingLogStop() async {
+        if let existing = pendingLogStopTask {
+            await existing.value
+        }
     }
 
     private func queueRecordEvent(_ record: CommunicationRecord) async {
@@ -434,9 +474,9 @@ actor SessionCoordinator: SessionClient {
         await transition(to: .error(error))
         await eventHub.publish(.latestErrorChanged(error))
         await flushPendingRecordEvents()
-        await logService.stop()
+        await stopLoggingSerialized()
         await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
-        await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
+        await publishLogStatus(await logService.currentStatus(), force: false)
     }
 
     private func disconnectCurrentSession(publishDisconnected: Bool) async {
@@ -468,10 +508,10 @@ actor SessionCoordinator: SessionClient {
         }
         await flushPendingRecordEvents()
         if wasActive || publishDisconnected {
-            await logService.stop()
+            await stopLoggingSerialized()
         }
         await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
-        await eventHub.publish(.logStatusChanged(await logService.currentStatus()))
+        await publishLogStatus(await logService.currentStatus(), force: false)
     }
 
     private func releasePortLease() async {

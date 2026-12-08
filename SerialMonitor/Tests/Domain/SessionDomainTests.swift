@@ -346,6 +346,36 @@ final class SessionDomainTests: XCTestCase {
         await logger.stop()
     }
 
+    func testFileLogServiceStopSurfacesFinalFlushOrRotationFailure() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("serial-monitor-log-stop-fail-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+            try? FileManager.default.removeItem(at: directory)
+        }
+
+        let logger = FileLogService()
+        await logger.start(configuration: LogConfiguration(
+            directory: directory,
+            fileNamePrefix: "stop-fail",
+            fileFormat: .txt,
+            rotationMaximumBytes: 10
+        ))
+        // 第一行让 currentFileBytes > 10；第二行不带换行留在 pendingTextBytes，直到 stop() 才刷出并触发轮转。
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data("first-line\n".utf8), displayFormat: .ascii))
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data("tail-without-newline".utf8), displayFormat: .ascii))
+
+        // 使目录只读，确保 stop() 阶段创建轮转文件必然失败。
+        try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+        await logger.stop()
+
+        let finalStatus = await logger.currentStatus()
+        guard case .failed = finalStatus else {
+            return XCTFail("Expected stop() to report .failed when final flush/rotation fails, got \(finalStatus)")
+        }
+    }
+
     func testConsoleSearchEngineMatchesPlainTextCaseInsensitiveAndSensitive() {
         let text = "RX ok\nRX OK\nTX Ok\n"
         let insensitive = ConsoleSearchEngine.search(in: text, query: "ok")

@@ -181,4 +181,54 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
 
         XCTAssertLessThan(elapsed, .milliseconds(500), "Expected close() during continuous PTY flood to complete promptly, took \(elapsed)")
     }
+
+    func testReadErrorBlocksWritesAndDefersDescriptorCloseUntilAdapterClose() async throws {
+        let terminal = try PseudoTerminal()
+        defer {
+            terminal.closeMaster()
+            terminal.closeSlave()
+        }
+
+        let adapter = POSIXSerialPortAdapter(readOperation: { _, _, _ in
+            errno = EIO
+            return -1
+        })
+
+        try await adapter.open(configuration: SerialConfiguration(path: terminal.slavePath, baudRate: 115_200))
+        let openedFD = await adapter.activeFileDescriptorForTesting()
+        XCTAssertGreaterThanOrEqual(openedFD, 0)
+
+        let incoming = await adapter.incomingBytes()
+        let events = await adapter.connectionEvents()
+
+        // 触发内核可读事件，让注入的 ENXIO 读错误发生。
+        let trigger = Data([0x55])
+        _ = trigger.withUnsafeBytes { Darwin.write(terminal.master, $0.baseAddress, trigger.count) }
+
+        var incomingIterator = incoming.makeAsyncIterator()
+        do {
+            _ = try await incomingIterator.next()
+            XCTFail("Expected incoming stream to throw read error")
+        } catch let error as SerialError {
+            XCTAssertEqual(error.category, .deviceRemoved)
+        }
+
+        var eventIterator = events.makeAsyncIterator()
+        let event = await eventIterator.next()
+        XCTAssertEqual(event, .deviceRemoved)
+
+        // 读失败后、close() 之前：描述符尚未被读线程擅自关闭（避免被系统复用），且写入立即失败。
+        XCTAssertNotEqual(fcntl(openedFD, F_GETFD), -1, "Descriptor must remain owned until close() runs")
+        do {
+            try await adapter.write(Data([0x41]), deadline: ContinuousClock().now.advanced(by: .seconds(1)))
+            XCTFail("Expected write() to fail immediately after read failure")
+        } catch let error as SerialError {
+            XCTAssertEqual(error.category, .writeFailed)
+        }
+
+        // 统一走 close() 关闭描述符，之后 fd 变为无效。
+        await adapter.close()
+        XCTAssertEqual(fcntl(openedFD, F_GETFD), -1)
+        XCTAssertEqual(errno, EBADF)
+    }
 }

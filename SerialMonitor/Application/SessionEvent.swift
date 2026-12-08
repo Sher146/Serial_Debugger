@@ -19,27 +19,57 @@ enum SessionEvent: Sendable, Equatable {
 }
 
 actor SessionEventHub {
-    private var mailboxes: [UUID: SessionEventMailbox] = [:]
+    private struct WeakMailbox {
+        weak var value: SessionEventMailbox?
+    }
+
+    private var mailboxes: [UUID: WeakMailbox] = [:]
 
     func subscribe(initialEvents: [SessionEvent]) -> AsyncStream<SessionEvent> {
         let token = UUID()
-        let mailbox = SessionEventMailbox(initialEvents: initialEvents)
-        mailboxes[token] = mailbox
+        let mailbox = SessionEventMailbox(initialEvents: initialEvents) { [weak self] in
+            Task { await self?.remove(token) }
+        }
+        mailboxes[token] = WeakMailbox(value: mailbox)
         return AsyncStream(
             unfolding: {
                 await mailbox.next()
             },
-            onCancel: { [weak self] in
-                mailbox.finish()
+            onCancel: { [weak self, weak mailbox] in
+                mailbox?.finish()
                 Task { await self?.remove(token) }
             }
         )
     }
 
     func publish(_ event: SessionEvent) {
-        for mailbox in mailboxes.values {
-            mailbox.enqueue(event)
+        var staleTokens: [UUID] = []
+        for (token, entry) in mailboxes {
+            if let mailbox = entry.value {
+                mailbox.enqueue(event)
+            } else {
+                staleTokens.append(token)
+            }
         }
+        for token in staleTokens {
+            mailboxes[token] = nil
+        }
+    }
+
+    func activeSubscriberCount() -> Int {
+        var staleTokens: [UUID] = []
+        var activeCount = 0
+        for (token, entry) in mailboxes {
+            if entry.value != nil {
+                activeCount += 1
+            } else {
+                staleTokens.append(token)
+            }
+        }
+        for token in staleTokens {
+            mailboxes[token] = nil
+        }
+        return activeCount
     }
 
     private func remove(_ token: UUID) {
@@ -48,8 +78,10 @@ actor SessionEventHub {
 }
 
 /// 每个订阅者独立的拉取驱动邮箱：
-/// - 控制事件（连接状态、错误、自动发送状态）优先于高频数据批次出队，避免“断开”被堵在队尾；
-/// - 消费端忙碌期间到达的多个 `.recordsAppended` 自动合并成一批，统计/日志/端口列表保留最新值。
+/// - 控制事件（连接状态、日志状态、错误、自动发送状态）严格按 FIFO 优先于高频数据批次出队，
+///   既避免“断开”被堵在队尾，也保持旧会话日志停止与新会话连接之间的因果顺序；
+/// - 消费端忙碌期间到达的多个 `.recordsAppended` 自动合并成一批，统计与端口列表保留最新值；
+/// - 邮箱仅由返回给调用方的 `AsyncStream` 强持有，订阅正常返回或释放时自动注销，不泄漏。
 private final class SessionEventMailbox: @unchecked Sendable {
     private static let maximumPendingRecords = RecordStore.defaultMaximumRecords
 
@@ -67,14 +99,13 @@ private final class SessionEventMailbox: @unchecked Sendable {
         var pendingRecords: [CommunicationRecord] = []
         var latestPorts: [SerialPortDescriptor]?
         var latestStatistics: RecordStatistics?
-        var latestLogStatus: LogStatus?
         var isFinished = false
         var waiter: CheckedContinuation<SessionEvent?, Never>?
 
         mutating func enqueue(_ event: SessionEvent) {
             guard !isFinished else { return }
             switch event {
-            case .stateChanged, .latestErrorChanged, .autoSendStatusChanged:
+            case .stateChanged, .logStatusChanged, .latestErrorChanged, .autoSendStatusChanged:
                 controlEvents.append(event)
             case .recordsAppended(let records):
                 guard !records.isEmpty else { return }
@@ -86,8 +117,6 @@ private final class SessionEventMailbox: @unchecked Sendable {
                 latestPorts = ports
             case .statisticsChanged(let statistics):
                 latestStatistics = statistics
-            case .logStatusChanged(let status):
-                latestLogStatus = status
             }
         }
 
@@ -123,18 +152,21 @@ private final class SessionEventMailbox: @unchecked Sendable {
                 latestStatistics = nil
                 return .statisticsChanged(statistics)
             }
-            if let logStatus = latestLogStatus {
-                latestLogStatus = nil
-                return .logStatusChanged(logStatus)
-            }
             return nil
         }
     }
 
     private let state: OSAllocatedUnfairLock<State>
+    private let onDeinit: @Sendable () -> Void
 
-    init(initialEvents: [SessionEvent]) {
+    init(initialEvents: [SessionEvent], onDeinit: @escaping @Sendable () -> Void) {
         self.state = OSAllocatedUnfairLock(initialState: State(initialEvents: initialEvents))
+        self.onDeinit = onDeinit
+    }
+
+    deinit {
+        finish()
+        onDeinit()
     }
 
     func enqueue(_ event: SessionEvent) {

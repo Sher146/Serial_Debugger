@@ -466,6 +466,43 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.statistics?.recordCount, 21)
     }
 
+    func testQuickReconnectWithAutoStartLoggingStartsLoggingForNewSession() async throws {
+        let logService = SlowStopLogService(stopDelay: .milliseconds(50))
+        let serial = MockSerialPort()
+        let coordinator = SessionCoordinator(serialPort: serial, logService: logService)
+        let (preferences, presets) = makeStores()
+        var stored = preferences.load()
+        stored.autoStartLogging = true
+        stored.logDirectoryPath = NSTemporaryDirectory()
+        preferences.save(stored)
+
+        let viewModel = SessionViewModel(client: coordinator, preferencesStore: preferences, presetStore: presets)
+        let configuration = SerialConfiguration(path: "/dev/cu.quick-reconnect")
+
+        // 第一次连接并确认自动录制启动。
+        await coordinator.connect(configuration: configuration)
+        await eventually { viewModel.isConnected && viewModel.logStatus == .recording }
+        let startsAfterFirstConnect = await logService.startCount
+        XCTAssertEqual(startsAfterFirstConnect, 1)
+
+        // 发起断开并在旧日志尚未完全关闭时立刻快速重连。
+        let disconnectTask = Task { await coordinator.disconnect() }
+        try await Task.sleep(for: .milliseconds(10))
+        let reconnectTask = Task { await coordinator.connect(configuration: configuration) }
+        await disconnectTask.value
+        await reconnectTask.value
+
+        await eventually {
+            let starts = await logService.startCount
+            return viewModel.isConnected && viewModel.logStatus == .recording && starts == 2
+        }
+        let finalStarts = await logService.startCount
+        let finalStops = await logService.stopCount
+        XCTAssertEqual(finalStarts, 2)
+        XCTAssertGreaterThanOrEqual(finalStops, 1)
+        await coordinator.shutdown()
+    }
+
     private func eventually(_ condition: () async -> Bool) async {
         for _ in 0..<200 {
             if await condition() { return }
@@ -516,4 +553,34 @@ private actor RecordingSessionClient: SessionClient {
     func updateRecordLimits(maximumRecords: Int, maximumBytes: Int) async {}
     func startLogging(configuration: LogConfiguration) async { logConfigurations.append(configuration) }
     func stopLogging() async { stopLoggingCount += 1 }
+}
+
+private actor SlowStopLogService: LogServicing {
+    private let stopDelay: Duration
+    private var status: LogStatus = .inactive
+    private(set) var startCount = 0
+    private(set) var stopCount = 0
+
+    init(stopDelay: Duration) {
+        self.stopDelay = stopDelay
+    }
+
+    func start(configuration: LogConfiguration) async {
+        startCount += 1
+        status = .recording
+    }
+
+    func append(_ record: CommunicationRecord) async {}
+
+    func stop() async {
+        stopCount += 1
+        try? await Task.sleep(for: stopDelay)
+        if case .recording = status {
+            status = .inactive
+        }
+    }
+
+    func flushAndClose() async {}
+
+    func currentStatus() async -> LogStatus { status }
 }

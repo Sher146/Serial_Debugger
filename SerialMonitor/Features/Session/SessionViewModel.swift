@@ -167,6 +167,7 @@ final class SessionViewModel: ObservableObject {
     private var activeSecurityScopedDirectory: URL?
     private var activePresetID: UUID?
     private var isApplyingSettings = false
+    private var pendingAutoStartLogging = false
 
     init(
         client: any SessionClient,
@@ -432,6 +433,7 @@ final class SessionViewModel: ObservableObject {
 
     func toggleLogging() {
         if case .recording = logStatus {
+            pendingAutoStartLogging = false
             Task { await client.stopLogging() }
             return
         }
@@ -543,8 +545,20 @@ final class SessionViewModel: ObservableObject {
             if let activeConfiguration = state.configuration, configuration != activeConfiguration {
                 configuration = activeConfiguration
             }
-            if case .connected = state, autoStartLogging, case .inactive = logStatus {
-                startAutomaticLoggingIfPossible()
+            switch state {
+            case .connected:
+                if autoStartLogging {
+                    if case .inactive = logStatus {
+                        pendingAutoStartLogging = false
+                        startAutomaticLoggingIfPossible()
+                    } else if case .recording = logStatus {
+                        pendingAutoStartLogging = true
+                    }
+                }
+            case .disconnected, .closing, .error:
+                pendingAutoStartLogging = false
+            case .opening:
+                break
             }
         case .recordsAppended(let records):
             if isPaused {
@@ -557,6 +571,12 @@ final class SessionViewModel: ObservableObject {
         case .logStatusChanged(let status):
             if logStatus != status { logStatus = status }
             if !isLogging { stopSecurityScopedDirectoryAccess() }
+            if case .inactive = status, pendingAutoStartLogging, isConnected, autoStartLogging {
+                pendingAutoStartLogging = false
+                startAutomaticLoggingIfPossible()
+            } else if case .recording = status {
+                pendingAutoStartLogging = false
+            }
         case .autoSendStatusChanged(let status):
             if autoSendStatus != status { autoSendStatus = status }
             if case .inactive = status { activePresetID = nil }

@@ -156,18 +156,49 @@ actor FileLogService: LogServicing {
     func flushAndClose() async {
         bufferFlushTask?.cancel()
         bufferFlushTask = nil
+        var closeError: Error?
+
         if handle != nil, let configuration, configuration.fileFormat == .txt {
-            try? flushPendingTextLine(configuration: configuration)
+            do {
+                try flushPendingTextLine(configuration: configuration)
+            } catch {
+                closeError = error
+            }
         }
         pendingTextBytes.removeAll(keepingCapacity: true)
         pendingTextTimestamp = .distantPast
-        try? flushWriteBuffer()
+
+        if closeError == nil {
+            do {
+                try flushWriteBuffer()
+            } catch {
+                closeError = error
+            }
+        }
         writeBuffer.removeAll(keepingCapacity: true)
-        guard let handle else { return }
-        try? handle.synchronize()
-        try? handle.close()
-        self.handle = nil
+
+        if let activeHandle = handle {
+            if closeError == nil {
+                do {
+                    try activeHandle.synchronize()
+                } catch {
+                    closeError = error
+                }
+            }
+            do {
+                try activeHandle.close()
+            } catch {
+                if closeError == nil {
+                    closeError = error
+                }
+            }
+            self.handle = nil
+        }
         currentFileBytes = 0
+
+        if let closeError {
+            failLogging(closeError)
+        }
     }
 
     func currentStatus() async -> LogStatus { status }
