@@ -352,6 +352,39 @@ final class MCPServerTests: XCTestCase {
         await coordinator.shutdown()
     }
 
+    func testMCPSendDataRejectsInvalidWaitPatternBeforeWritingToPort() async throws {
+        let port = MockSerialPort()
+        await port.setPorts([SerialPortDescriptor(path: "/dev/cu.mcp-regex", displayName: "cu.mcp-regex")])
+        let coordinator = SessionCoordinator(serialPort: port)
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mcp-regex", baudRate: 115_200))
+
+        let catalog = MCPSessionCatalog()
+        await catalog.register(
+            id: "win-1",
+            backend: coordinator,
+            displayContext: MCPSessionDisplayContext(
+                portPath: "/dev/cu.mcp-regex",
+                portName: "cu.mcp-regex",
+                baudRate: 115_200,
+                receiveFormat: .ascii,
+                textEncoding: .utf8,
+                hexPresentation: HexPresentation()
+            )
+        )
+        let router = MCPProtocolRouter(catalog: catalog, allowSend: true)
+
+        let result = try await callTool(router, name: "send_data", arguments: [
+            "payload": .string("AT+GMR"),
+            "wait_for_pattern": .string("[invalid")
+        ])
+        XCTAssertEqual(result.isError, true)
+        XCTAssertTrue(result.json["error"]?.stringValue?.contains("正则表达式无效") == true)
+        let writes = await port.writes()
+        XCTAssertTrue(writes.isEmpty)
+
+        await coordinator.shutdown()
+    }
+
     private func rpc(_ router: MCPProtocolRouter, method: String, id: Int64, params: MCPJSONValue? = nil) async throws -> [String: MCPJSONValue] {
         var payload: [String: MCPJSONValue] = [
             "jsonrpc": .string("2.0"),

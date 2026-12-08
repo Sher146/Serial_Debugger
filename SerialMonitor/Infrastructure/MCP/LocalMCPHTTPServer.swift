@@ -155,15 +155,22 @@ enum MCPHTTPCodec {
         case 403: "Forbidden"
         case 404: "Not Found"
         case 405: "Method Not Allowed"
+        case 408: "Request Timeout"
         case 413: "Payload Too Large"
         case 431: "Request Header Fields Too Large"
+        case 503: "Service Unavailable"
         default: "Internal Server Error"
         }
     }
 }
 
 actor LocalMCPHTTPServer {
+    static let defaultMaxActiveConnections = 32
+    static let defaultReadTimeoutSeconds: TimeInterval = 10
+
     private let router: MCPProtocolRouter
+    private let maxActiveConnections: Int
+    private let readTimeoutSeconds: TimeInterval
     private let queue = DispatchQueue(label: "com.serialmonitor.mcp.http", qos: .userInitiated)
     private var listener: NWListener?
     private var activeConnections: [ObjectIdentifier: ConnectionHandler] = [:]
@@ -171,8 +178,14 @@ actor LocalMCPHTTPServer {
     private var activePort: Int?
     private var statusHandler: (@Sendable (MCPServerStatus) -> Void)?
 
-    init(router: MCPProtocolRouter) {
+    init(
+        router: MCPProtocolRouter,
+        maxActiveConnections: Int = LocalMCPHTTPServer.defaultMaxActiveConnections,
+        readTimeoutSeconds: TimeInterval = LocalMCPHTTPServer.defaultReadTimeoutSeconds
+    ) {
         self.router = router
+        self.maxActiveConnections = max(1, maxActiveConnections)
+        self.readTimeoutSeconds = max(0.05, readTimeoutSeconds)
     }
 
     func setStatusHandler(_ handler: (@Sendable (MCPServerStatus) -> Void)?) {
@@ -185,6 +198,10 @@ actor LocalMCPHTTPServer {
 
     func boundPort() -> Int? {
         activePort
+    }
+
+    func activeConnectionCount() -> Int {
+        activeConnections.count
     }
 
     func start(port: Int, authToken: String) async {
@@ -253,9 +270,14 @@ actor LocalMCPHTTPServer {
     }
 
     private func accept(_ connection: NWConnection) {
+        guard listener != nil, activeConnections.count < maxActiveConnections else {
+            connection.cancel()
+            return
+        }
         let handler = ConnectionHandler(
             connection: connection,
             queue: queue,
+            readTimeoutSeconds: readTimeoutSeconds,
             responder: { [weak self] request in
                 guard let self else {
                     return MCPHTTPCodec.encodeResponse(statusCode: 500, body: Data("{\"error\":\"Server stopped\"}".utf8))
@@ -348,49 +370,88 @@ private final class ConnectionHandler: @unchecked Sendable {
 
     private let connection: NWConnection
     private let queue: DispatchQueue
+    private let readTimeoutSeconds: TimeInterval
     private let responder: @Sendable (MCPHTTPRequest) async -> Data
     private let onClose: @Sendable (ObjectIdentifier) -> Void
     private var buffer = Data()
-    private var finished = false
+    private var requestDispatched = false
+    private var closed = false
+    private var readTimeoutWorkItem: DispatchWorkItem?
+    private var closeFallbackWorkItem: DispatchWorkItem?
+    private var responseTask: Task<Void, Never>?
 
     init(
         connection: NWConnection,
         queue: DispatchQueue,
+        readTimeoutSeconds: TimeInterval,
         responder: @escaping @Sendable (MCPHTTPRequest) async -> Data,
         onClose: @escaping @Sendable (ObjectIdentifier) -> Void
     ) {
         self.connection = connection
         self.queue = queue
+        self.readTimeoutSeconds = readTimeoutSeconds
         self.responder = responder
         self.onClose = onClose
     }
 
     func start() {
-        connection.start(queue: queue)
-        receiveNext()
+        queue.async { [weak self] in
+            guard let self, !self.closed else { return }
+            self.connection.stateUpdateHandler = { [weak self] state in
+                guard let self else { return }
+                switch state {
+                case .failed, .cancelled:
+                    self.closeConnection()
+                default:
+                    break
+                }
+            }
+            self.connection.start(queue: self.queue)
+            self.scheduleReadTimeout()
+            self.receiveNext()
+        }
     }
 
     func cancel() {
         queue.async { [weak self] in
-            self?.finish()
+            self?.closeConnection()
         }
+    }
+
+    private func scheduleReadTimeout() {
+        let timeoutWork = DispatchWorkItem { [weak self] in
+            guard let self, !self.closed, !self.requestDispatched else { return }
+            self.requestDispatched = true
+            let payload = Data("{\"error\":\"Request timeout\"}".utf8)
+            self.sendAndClose(MCPHTTPCodec.encodeResponse(statusCode: 408, body: payload))
+        }
+        readTimeoutWorkItem = timeoutWork
+        queue.asyncAfter(deadline: .now() + readTimeoutSeconds, execute: timeoutWork)
     }
 
     private func receiveNext() {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [weak self] data, _, isComplete, error in
-            guard let self, !self.finished else { return }
+            guard let self, !self.closed, !self.requestDispatched else { return }
             if let data, !data.isEmpty {
                 self.buffer.append(data)
                 switch MCPHTTPCodec.parseRequest(from: self.buffer) {
                 case .complete(let request):
-                    self.finished = true
-                    Task {
+                    self.requestDispatched = true
+                    self.readTimeoutWorkItem?.cancel()
+                    self.readTimeoutWorkItem = nil
+                    self.responseTask = Task { [weak self] in
+                        guard let self else { return }
                         let response = await self.responder(request)
-                        self.sendAndClose(response)
+                        guard !Task.isCancelled else { return }
+                        self.queue.async { [weak self] in
+                            self?.sendAndClose(response)
+                        }
                     }
                     return
                 case .invalid(let code, let message):
-                    self.finished = true
+                    self.requestDispatched = true
+                    self.readTimeoutWorkItem?.cancel()
+                    self.readTimeoutWorkItem = nil
                     let payload = Data("{\"error\":\"\(message)\"}".utf8)
                     self.sendAndClose(MCPHTTPCodec.encodeResponse(statusCode: code, body: payload))
                     return
@@ -399,7 +460,7 @@ private final class ConnectionHandler: @unchecked Sendable {
                 }
             }
             if isComplete || error != nil {
-                self.finish()
+                self.closeConnection()
                 return
             }
             self.receiveNext()
@@ -407,17 +468,30 @@ private final class ConnectionHandler: @unchecked Sendable {
     }
 
     private func sendAndClose(_ data: Data) {
-        let handlerID = id
-        let closeCallback = onClose
-        connection.send(content: data, completion: .contentProcessed { [connection] _ in
-            connection.cancel()
-            closeCallback(handlerID)
+        guard !closed else { return }
+        let fallback = DispatchWorkItem { [weak self] in
+            self?.closeConnection()
+        }
+        closeFallbackWorkItem?.cancel()
+        closeFallbackWorkItem = fallback
+        queue.asyncAfter(deadline: .now() + 1.0, execute: fallback)
+
+        connection.send(content: data, completion: .contentProcessed { [weak self] _ in
+            self?.closeConnection()
         })
     }
 
-    private func finish() {
-        guard !finished else { return }
-        finished = true
+    private func closeConnection() {
+        guard !closed else { return }
+        closed = true
+        requestDispatched = true
+        readTimeoutWorkItem?.cancel()
+        readTimeoutWorkItem = nil
+        closeFallbackWorkItem?.cancel()
+        closeFallbackWorkItem = nil
+        responseTask?.cancel()
+        responseTask = nil
+        connection.stateUpdateHandler = nil
         connection.cancel()
         onClose(id)
     }

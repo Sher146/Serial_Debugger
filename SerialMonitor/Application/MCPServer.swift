@@ -685,9 +685,6 @@ actor MCPProtocolRouter {
         guard let payloadText = arguments["payload"]?.stringValue else {
             return toolResult(.object(["error": .string("缺少发送内容 payload")]), isError: true)
         }
-        guard checkSendRateLimit() else {
-            return toolResult(.object(["error": .string("发送频率超出限制，请稍后重试")]), isError: true)
-        }
 
         let formatRaw = arguments["format"]?.stringValue?.lowercased() ?? "ascii"
         let format: DisplayFormat = formatRaw == "hex" ? .hex : .ascii
@@ -719,6 +716,26 @@ actor MCPProtocolRouter {
             return toolResult(.object(["error": .string("单次发送数据不能超过 \(Self.maxSendPayloadBytes) 字节")]), isError: true)
         }
 
+        let waitPattern: String?
+        if let rawPattern = arguments["wait_for_pattern"]?.stringValue, !rawPattern.isEmpty {
+            waitPattern = rawPattern
+        } else {
+            waitPattern = nil
+        }
+        let waitIsRegex = arguments["is_regex"]?.boolValue ?? true
+        let waitCaseSensitive = arguments["case_sensitive"]?.boolValue ?? false
+        if let waitPattern,
+           let patternError = validateSearchPattern(
+               waitPattern,
+               options: ConsoleSearchOptions(isCaseSensitive: waitCaseSensitive, usesRegularExpression: waitIsRegex)
+           ) {
+            return toolResult(.object(["error": .string(patternError)]), isError: true)
+        }
+
+        guard checkSendRateLimit() else {
+            return toolResult(.object(["error": .string("发送频率超出限制，请稍后重试")]), isError: true)
+        }
+
         let beforeSeq = await session.backend.latestSequence()
         let sendResult = await session.backend.sendForMCP(request)
         switch sendResult {
@@ -739,16 +756,14 @@ actor MCPProtocolRouter {
             "latest_seq": .int(Int64(await session.backend.latestSequence()))
         ]
 
-        if let waitPattern = arguments["wait_for_pattern"]?.stringValue, !waitPattern.isEmpty {
+        if let waitPattern {
             let timeoutMs = min(30_000, max(100, arguments["timeout_ms"]?.intValue ?? 5_000))
-            let isRegex = arguments["is_regex"]?.boolValue ?? true
-            let caseSensitive = arguments["case_sensitive"]?.boolValue ?? false
             let waitFormat = parseOutputFormat(arguments["wait_format"]?.stringValue, fallback: session.displayContext.receiveFormat)
             let waitOutcome = await waitForOutput(
                 session: session,
                 pattern: waitPattern,
-                isRegex: isRegex,
-                caseSensitive: caseSensitive,
+                isRegex: waitIsRegex,
+                caseSensitive: waitCaseSensitive,
                 afterSeq: beforeSeq,
                 format: waitFormat,
                 timeoutMs: timeoutMs
@@ -792,6 +807,15 @@ actor MCPProtocolRouter {
         case failure(String)
     }
 
+    private func validateSearchPattern(_ pattern: String, options: ConsoleSearchOptions) -> String? {
+        guard options.usesRegularExpression else { return nil }
+        let validation = ConsoleSearchEngine.search(in: "probe", query: pattern, options: options, maximumMatches: 1)
+        if let errorMessage = validation.errorMessage {
+            return "正则表达式无效：\(errorMessage)"
+        }
+        return nil
+    }
+
     private func waitForOutput(
         session: MCPRegisteredSession,
         pattern: String,
@@ -802,11 +826,8 @@ actor MCPProtocolRouter {
         timeoutMs: Int
     ) async -> WaitOutcome {
         let options = ConsoleSearchOptions(isCaseSensitive: caseSensitive, usesRegularExpression: isRegex)
-        if isRegex {
-            let validation = ConsoleSearchEngine.search(in: "probe", query: pattern, options: options, maximumMatches: 1)
-            if let errorMessage = validation.errorMessage {
-                return .failure("正则表达式无效：\(errorMessage)")
-            }
+        if let patternError = validateSearchPattern(pattern, options: options) {
+            return .failure(patternError)
         }
 
         let stream = await session.backend.subscribe()
