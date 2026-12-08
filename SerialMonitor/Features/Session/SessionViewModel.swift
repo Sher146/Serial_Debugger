@@ -350,7 +350,7 @@ final class SessionViewModel: ObservableObject {
             self.statistics = statistics
         case .logStatusChanged(let status):
             logStatus = status
-            if case .inactive = status { stopSecurityScopedDirectoryAccess() }
+            if !isLogging { stopSecurityScopedDirectoryAccess() }
         case .autoSendStatusChanged(let status):
             autoSendStatus = status
             if case .inactive = status { activePresetID = nil }
@@ -468,16 +468,12 @@ final class SessionViewModel: ObservableObject {
         preferences.logDirectoryPath ?? "尚未选择（开始记录时询问）"
     }
 
-    func selectSettingsLogDirectory() -> LogDirectorySelection? {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "选择日志目录"
+    func selectSettingsLogDirectory(initialDirectoryPath: String? = nil) -> LogDirectorySelection? {
+        let panel = makeLogDirectoryPanel(initialDirectoryPath: initialDirectoryPath)
         guard panel.runModal() == .OK, let url = panel.url else { return nil }
         return LogDirectorySelection(
             path: url.path,
-            bookmark: try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+            bookmark: makeSecurityScopedBookmark(for: url)
         )
     }
 
@@ -511,16 +507,30 @@ final class SessionViewModel: ObservableObject {
 
     private func chooseLogDirectory() -> URL? {
         if let existing = resolvedLogDirectory() { return existing }
+        let panel = makeLogDirectoryPanel(initialDirectoryPath: nil)
+        guard panel.runModal() == .OK, let url = panel.url else { return nil }
+        storeLogDirectory(url)
+        beginSecurityScopedDirectoryAccess(for: url)
+        return url
+    }
+
+    private func makeLogDirectoryPanel(initialDirectoryPath: String?) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "选择日志目录"
-        guard panel.runModal() == .OK, let url = panel.url else { return nil }
-        storeLogDirectory(url)
-        _ = url.startAccessingSecurityScopedResource()
-        activeSecurityScopedDirectory = url
-        return url
+        if let initialDirectoryPath {
+            let url = URL(fileURLWithPath: initialDirectoryPath, isDirectory: true)
+            if FileManager.default.fileExists(atPath: url.path) {
+                panel.directoryURL = url
+            }
+        }
+        return panel
+    }
+
+    private func makeSecurityScopedBookmark(for url: URL) -> Data? {
+        try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
     }
 
     private func resolvedLogDirectory() -> URL? {
@@ -528,8 +538,10 @@ final class SessionViewModel: ObservableObject {
         var bookmarkIsStale = false
         if let bookmark = preferences.logDirectoryBookmark,
            let url = try? URL(resolvingBookmarkData: bookmark, options: [.withSecurityScope], relativeTo: nil, bookmarkDataIsStale: &bookmarkIsStale) {
-            _ = url.startAccessingSecurityScopedResource()
-            activeSecurityScopedDirectory = url
+            beginSecurityScopedDirectoryAccess(for: url)
+            if bookmarkIsStale {
+                storeLogDirectory(url)
+            }
             return url
         }
         if let path = preferences.logDirectoryPath {
@@ -541,8 +553,15 @@ final class SessionViewModel: ObservableObject {
     private func storeLogDirectory(_ url: URL) {
         var preferences = preferencesStore.load()
         preferences.logDirectoryPath = url.path
-        preferences.logDirectoryBookmark = try? url.bookmarkData(options: [.withSecurityScope], includingResourceValuesForKeys: nil, relativeTo: nil)
+        preferences.logDirectoryBookmark = makeSecurityScopedBookmark(for: url)
         preferencesStore.save(preferences)
+    }
+
+    private func beginSecurityScopedDirectoryAccess(for url: URL) {
+        stopSecurityScopedDirectoryAccess()
+        if url.startAccessingSecurityScopedResource() {
+            activeSecurityScopedDirectory = url
+        }
     }
 
     private func stopSecurityScopedDirectoryAccess() {

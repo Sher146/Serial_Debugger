@@ -248,15 +248,17 @@ struct SettingsView: View {
                 }
                 HStack {
                     Button("选择目录…") {
-                        guard let directory = model.selectSettingsLogDirectory() else { return }
+                        guard let directory = model.selectSettingsLogDirectory(initialDirectoryPath: draft.logDirectoryPath) else { return }
                         draft.logDirectoryPath = directory.path
                         draft.logDirectoryBookmark = directory.bookmark
                     }
+                    .accessibilityIdentifier("settings.log-directory.choose")
                     Button("清除目录", role: .destructive) {
                         draft.logDirectoryPath = nil
                         draft.logDirectoryBookmark = nil
                     }
                     .disabled(draft.logDirectoryPath == nil)
+                    .accessibilityIdentifier("settings.log-directory.clear")
                 }
                 TextField("文件名前缀", text: $draft.logFileNamePrefix)
             }

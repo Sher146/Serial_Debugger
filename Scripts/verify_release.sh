@@ -27,7 +27,11 @@ fi
 
 note "Entitlements"
 entitlements="$(codesign -d --entitlements :- "$app" 2>/dev/null || true)"
-for key in "com.apple.security.app-sandbox" "com.apple.security.device.serial"; do
+for key in \
+  "com.apple.security.app-sandbox" \
+  "com.apple.security.device.serial" \
+  "com.apple.security.files.user-selected.read-write" \
+  "com.apple.security.files.bookmarks.app-scope"; do
   if grep -q "$key" <<<"$entitlements"; then
     ok "$key 已声明"
   else

@@ -44,6 +44,36 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(store.load().appearance, .system)
     }
 
+    func testSettingsApplyPersistsAndClearsLogDirectoryAndBookmark() {
+        let (store, presets) = makeStores()
+        let viewModel = SessionViewModel(client: SessionClientStub(), preferencesStore: store, presetStore: presets)
+        let bookmark = Data([0x01, 0x02, 0x03])
+
+        var draft = viewModel.settingsDraft()
+        draft.logDirectoryPath = "/tmp/serial-logs"
+        draft.logDirectoryBookmark = bookmark
+        XCTAssertNil(store.load().logDirectoryPath)
+        XCTAssertNil(store.load().logDirectoryBookmark)
+
+        viewModel.applySettings(draft)
+        XCTAssertEqual(store.load().logDirectoryPath, "/tmp/serial-logs")
+        XCTAssertEqual(store.load().logDirectoryBookmark, bookmark)
+        XCTAssertEqual(viewModel.logDirectoryDescription(for: viewModel.settingsDraft()), "/tmp/serial-logs")
+
+        // Updating unrelated live settings must preserve the stored log directory and bookmark.
+        viewModel.receiveFormat = .hex
+        XCTAssertEqual(store.load().logDirectoryPath, "/tmp/serial-logs")
+        XCTAssertEqual(store.load().logDirectoryBookmark, bookmark)
+
+        var cleared = viewModel.settingsDraft()
+        cleared.logDirectoryPath = nil
+        cleared.logDirectoryBookmark = nil
+        viewModel.applySettings(cleared)
+        XCTAssertNil(store.load().logDirectoryPath)
+        XCTAssertNil(store.load().logDirectoryBookmark)
+        XCTAssertEqual(viewModel.logDirectoryDescription(for: viewModel.settingsDraft()), "尚未选择（开始记录时询问）")
+    }
+
     func testEventProjectionSelectsFirstPortAndUpdatesStatistics() {
         let viewModel = SessionViewModel(client: SessionClientStub())
         let port = SerialPortDescriptor(path: "/dev/cu.mock")
