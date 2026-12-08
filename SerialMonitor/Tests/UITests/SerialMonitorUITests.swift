@@ -135,6 +135,28 @@ final class SerialMonitorUITests: XCTestCase {
         XCTAssertFalse(element(app, "console.paused-banner").waitForExistence(timeout: 1))
     }
 
+    func testConsoleSearchOpensWithCommandFFindsMatchesAndClosesWithEscape() {
+        let app = launch(scenario: "burst")
+        connect(app)
+        XCTAssertTrue(waitForConsole(app, containing: "FIRST"))
+
+        app.typeKey("f", modifierFlags: .command)
+        let searchBar = element(app, "console.search.bar")
+        XCTAssertTrue(searchBar.waitForExistence(timeout: 3))
+
+        let field = app.textFields["console.search.field"].firstMatch
+        XCTAssertTrue(field.waitForExistence(timeout: 2))
+        field.click()
+        field.typeText("FIRST")
+
+        let count = element(app, "console.search.count")
+        XCTAssertTrue(count.waitForExistence(timeout: 3))
+        XCTAssertTrue((count.value as? String)?.contains("1 /") == true || count.label.contains("1 /"))
+
+        app.typeKey(XCUIKeyboardKey.escape.rawValue, modifierFlags: [])
+        XCTAssertFalse(searchBar.waitForExistence(timeout: 2))
+    }
+
     func testReceiveFormatSwitchReprojectsRecordsAsHex() {
         let app = launch(scenario: "burst")
         connect(app)

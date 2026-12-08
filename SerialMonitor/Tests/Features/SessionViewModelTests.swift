@@ -313,6 +313,44 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertNil(registry.activeModel)
     }
 
+    func testConsoleSearchStateLifecycleAndStatusText() {
+        let viewModel = SessionViewModel(client: SessionClientStub())
+        XCTAssertFalse(viewModel.isSearchPresented)
+        XCTAssertEqual(viewModel.searchStatusText, "")
+        XCTAssertFalse(viewModel.canNavigateSearch)
+
+        viewModel.presentSearch(initialQuery: "FIRST")
+        XCTAssertTrue(viewModel.isSearchPresented)
+        XCTAssertEqual(viewModel.searchQuery, "FIRST")
+        XCTAssertEqual(viewModel.searchFocusRequestID, 1)
+        XCTAssertEqual(viewModel.searchStatusText, "无结果")
+        XCTAssertFalse(viewModel.canNavigateSearch)
+
+        viewModel.updateSearchSnapshot(ConsoleSearchSnapshot(matchCount: 5, currentIndex: 1, isTruncated: false, errorMessage: nil))
+        XCTAssertEqual(viewModel.searchStatusText, "2 / 5")
+        XCTAssertTrue(viewModel.canNavigateSearch)
+
+        let beforeNavID = viewModel.searchNavigationRequest.id
+        viewModel.findNext()
+        XCTAssertEqual(viewModel.searchNavigationRequest.id, beforeNavID + 1)
+        XCTAssertEqual(viewModel.searchNavigationRequest.direction, .next)
+
+        viewModel.findPrevious()
+        XCTAssertEqual(viewModel.searchNavigationRequest.id, beforeNavID + 2)
+        XCTAssertEqual(viewModel.searchNavigationRequest.direction, .previous)
+
+        viewModel.updateSearchSnapshot(ConsoleSearchSnapshot(matchCount: 10_000, currentIndex: 0, isTruncated: true, errorMessage: nil))
+        XCTAssertEqual(viewModel.searchStatusText, "1 / 10000+")
+
+        viewModel.updateSearchSnapshot(ConsoleSearchSnapshot(matchCount: 0, currentIndex: nil, isTruncated: false, errorMessage: "invalid"))
+        XCTAssertEqual(viewModel.searchStatusText, "正则无效")
+
+        viewModel.dismissSearch()
+        XCTAssertFalse(viewModel.isSearchPresented)
+        XCTAssertEqual(viewModel.searchQuery, "FIRST")
+        XCTAssertTrue(viewModel.canNavigateSearch)
+    }
+
     private func eventually(_ condition: () async -> Bool) async {
         for _ in 0..<200 {
             if await condition() { return }

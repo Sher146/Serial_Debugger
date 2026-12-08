@@ -30,6 +30,18 @@ private struct SessionCommands: Commands {
     @FocusedObject private var model: SessionViewModel?
 
     var body: some Commands {
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button(L10n.find) { model?.presentSearch() }
+                .keyboardShortcut("f", modifiers: .command)
+                .disabled(model == nil)
+            Button(L10n.findNext) { model?.findNext() }
+                .keyboardShortcut("g", modifiers: .command)
+                .disabled(model == nil || model?.canNavigateSearch != true)
+            Button(L10n.findPrevious) { model?.findPrevious() }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(model == nil || model?.canNavigateSearch != true)
+        }
         CommandMenu("会话") {
             Button("刷新端口") { model?.refreshPorts() }
                 .keyboardShortcut("r", modifiers: .command)

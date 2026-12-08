@@ -559,6 +559,114 @@ struct LogDirectorySelection: Equatable {
     let bookmark: Data?
 }
 
+struct ConsoleSearchOptions: Sendable, Equatable {
+    var isCaseSensitive = false
+    var usesRegularExpression = false
+}
+
+struct ConsoleSearchNavigation: Sendable, Equatable {
+    enum Direction: Sendable, Equatable {
+        case current
+        case next
+        case previous
+    }
+
+    let id: Int
+    let direction: Direction
+}
+
+struct ConsoleSearchSnapshot: Sendable, Equatable {
+    let matchCount: Int
+    let currentIndex: Int?
+    let isTruncated: Bool
+    let errorMessage: String?
+
+    static let empty = ConsoleSearchSnapshot(matchCount: 0, currentIndex: nil, isTruncated: false, errorMessage: nil)
+}
+
+struct ConsoleSearchResult: Sendable, Equatable {
+    let matches: [NSRange]
+    let isTruncated: Bool
+    let errorMessage: String?
+
+    static let empty = ConsoleSearchResult(matches: [], isTruncated: false, errorMessage: nil)
+}
+
+enum ConsoleSearchEngine {
+    static let defaultMaximumMatches = 10_000
+
+    static func search(
+        in text: String,
+        query: String,
+        options: ConsoleSearchOptions = ConsoleSearchOptions(),
+        maximumMatches: Int = defaultMaximumMatches
+    ) -> ConsoleSearchResult {
+        guard !query.isEmpty else { return .empty }
+        let limit = max(1, maximumMatches)
+        let nsText = text as NSString
+        guard nsText.length > 0 else { return .empty }
+
+        if options.usesRegularExpression {
+            var regexOptions: NSRegularExpression.Options = [.anchorsMatchLines]
+            if !options.isCaseSensitive {
+                regexOptions.insert(.caseInsensitive)
+            }
+            let regex: NSRegularExpression
+            do {
+                regex = try NSRegularExpression(pattern: query, options: regexOptions)
+            } catch {
+                return ConsoleSearchResult(matches: [], isTruncated: false, errorMessage: error.localizedDescription)
+            }
+
+            var matches: [NSRange] = []
+            var isTruncated = false
+            let fullRange = NSRange(location: 0, length: nsText.length)
+            regex.enumerateMatches(in: text, options: [], range: fullRange) { match, _, stop in
+                guard let range = match?.range, range.length > 0 else { return }
+                if matches.count >= limit {
+                    isTruncated = true
+                    stop.pointee = true
+                    return
+                }
+                matches.append(range)
+            }
+            return ConsoleSearchResult(matches: matches, isTruncated: isTruncated, errorMessage: nil)
+        }
+
+        let compareOptions: NSString.CompareOptions = options.isCaseSensitive ? [] : [.caseInsensitive]
+        var matches: [NSRange] = []
+        var isTruncated = false
+        var location = 0
+        while location < nsText.length {
+            let searchRange = NSRange(location: location, length: nsText.length - location)
+            let found = nsText.range(of: query, options: compareOptions, range: searchRange)
+            guard found.location != NSNotFound, found.length > 0 else { break }
+            if matches.count >= limit {
+                isTruncated = true
+                break
+            }
+            matches.append(found)
+            location = found.location + found.length
+        }
+        return ConsoleSearchResult(matches: matches, isTruncated: isTruncated, errorMessage: nil)
+    }
+
+    static func stepIndex(current: Int?, count: Int, direction: ConsoleSearchNavigation.Direction) -> Int? {
+        guard count > 0 else { return nil }
+        switch direction {
+        case .current:
+            if let current, current >= 0, current < count { return current }
+            return 0
+        case .next:
+            guard let current, current >= 0, current < count else { return 0 }
+            return (current + 1) % count
+        case .previous:
+            guard let current, current >= 0, current < count else { return count - 1 }
+            return (current - 1 + count) % count
+        }
+    }
+}
+
 /// Minimal key/value surface used by the persistence stores. `UserDefaults`
 /// satisfies it in production; tests inject an in-memory implementation so they
 /// never create `~/Library/Preferences` plists.

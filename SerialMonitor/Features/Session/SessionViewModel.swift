@@ -41,6 +41,16 @@ final class SessionViewModel: ObservableObject {
     @Published var autoRepetitionCountText = "" { didSet { persistIfNeeded() } }
     @Published var logFileNamePrefix = "serial-monitor" { didSet { persistIfNeeded() } }
     @Published private(set) var sendValidationError: ValidationError?
+    @Published var isSearchPresented = false
+    @Published var searchQuery = ""
+    @Published var searchCaseSensitive = false
+    @Published var searchUsesRegex = false
+    @Published private(set) var searchFocusRequestID = 0
+    @Published private(set) var searchNavigationRequest = ConsoleSearchNavigation(id: 0, direction: .current)
+    @Published private(set) var searchMatchCount = 0
+    @Published private(set) var searchCurrentMatchIndex: Int?
+    @Published private(set) var searchIsTruncated = false
+    @Published private(set) var searchErrorMessage: String?
 
     private let client: any SessionClient
     private let preferencesStore: PreferencesStore
@@ -144,6 +154,28 @@ final class SessionViewModel: ObservableObject {
     var isAutoSending: Bool {
         if case .running = autoSendStatus { return true }
         return false
+    }
+
+    var searchOptions: ConsoleSearchOptions {
+        ConsoleSearchOptions(isCaseSensitive: searchCaseSensitive, usesRegularExpression: searchUsesRegex)
+    }
+
+    var hasSearchMatches: Bool {
+        searchMatchCount > 0
+    }
+
+    var canNavigateSearch: Bool {
+        if isSearchPresented { return searchMatchCount > 0 }
+        return !searchQuery.isEmpty
+    }
+
+    var searchStatusText: String {
+        if searchErrorMessage != nil { return L10n.searchInvalidRegex }
+        guard !searchQuery.isEmpty else { return "" }
+        guard searchMatchCount > 0 else { return L10n.searchNoResults }
+        let current = (searchCurrentMatchIndex ?? 0) + 1
+        let total = searchIsTruncated ? "\(searchMatchCount)+" : "\(searchMatchCount)"
+        return "\(current) / \(total)"
     }
 
     var statusTitle: String {
@@ -324,6 +356,64 @@ final class SessionViewModel: ObservableObject {
         pausedRecordEvents.removeAll(keepingCapacity: true)
         recordsRevision &+= 1
         Task { await client.clearRecords() }
+    }
+
+    func presentSearch(initialQuery: String? = nil) {
+        if let initialQuery, !initialQuery.isEmpty {
+            searchQuery = initialQuery
+        } else if !isSearchPresented, let selected = selectedConsoleSingleLineText() {
+            searchQuery = selected
+        }
+        isSearchPresented = true
+        searchFocusRequestID &+= 1
+    }
+
+    func toggleSearch() {
+        if isSearchPresented {
+            dismissSearch()
+        } else {
+            presentSearch()
+        }
+    }
+
+    func dismissSearch() {
+        guard isSearchPresented else { return }
+        isSearchPresented = false
+    }
+
+    func findNext() {
+        if !isSearchPresented {
+            presentSearch()
+        }
+        guard !searchQuery.isEmpty else { return }
+        searchNavigationRequest = ConsoleSearchNavigation(id: searchNavigationRequest.id &+ 1, direction: .next)
+    }
+
+    func findPrevious() {
+        if !isSearchPresented {
+            presentSearch()
+        }
+        guard !searchQuery.isEmpty else { return }
+        searchNavigationRequest = ConsoleSearchNavigation(id: searchNavigationRequest.id &+ 1, direction: .previous)
+    }
+
+    func updateSearchSnapshot(_ snapshot: ConsoleSearchSnapshot) {
+        if searchMatchCount != snapshot.matchCount { searchMatchCount = snapshot.matchCount }
+        if searchCurrentMatchIndex != snapshot.currentIndex { searchCurrentMatchIndex = snapshot.currentIndex }
+        if searchIsTruncated != snapshot.isTruncated { searchIsTruncated = snapshot.isTruncated }
+        if searchErrorMessage != snapshot.errorMessage { searchErrorMessage = snapshot.errorMessage }
+    }
+
+    private func selectedConsoleSingleLineText() -> String? {
+        guard let textView = NSApp?.keyWindow?.firstResponder as? NSTextView,
+              textView.accessibilityIdentifier() == "console.records" else { return nil }
+        let range = textView.selectedRange()
+        guard range.length > 0, range.length <= 128 else { return nil }
+        let string = textView.string as NSString
+        guard NSMaxRange(range) <= string.length else { return nil }
+        let substring = string.substring(with: range)
+        guard !substring.contains(where: \.isNewline) else { return nil }
+        return substring
     }
 
     func consume(_ event: SessionEvent) {

@@ -267,4 +267,60 @@ final class SessionDomainTests: XCTestCase {
         }
         await logger.stop()
     }
+
+    func testConsoleSearchEngineMatchesPlainTextCaseInsensitiveAndSensitive() {
+        let text = "RX ok\nRX OK\nTX Ok\n"
+        let insensitive = ConsoleSearchEngine.search(in: text, query: "ok")
+        XCTAssertEqual(insensitive.matches.count, 3)
+        XCTAssertFalse(insensitive.isTruncated)
+        XCTAssertNil(insensitive.errorMessage)
+
+        let sensitive = ConsoleSearchEngine.search(
+            in: text,
+            query: "OK",
+            options: ConsoleSearchOptions(isCaseSensitive: true, usesRegularExpression: false)
+        )
+        XCTAssertEqual(sensitive.matches.count, 1)
+        XCTAssertEqual((text as NSString).substring(with: sensitive.matches[0]), "OK")
+
+        XCTAssertEqual(ConsoleSearchEngine.search(in: text, query: ""), .empty)
+    }
+
+    func testConsoleSearchEngineSupportsRegexTruncatesAndReportsInvalidPattern() {
+        let text = "err-01 err-02 err-03 err-04"
+        let regex = ConsoleSearchEngine.search(
+            in: text,
+            query: "err-\\d+",
+            options: ConsoleSearchOptions(isCaseSensitive: false, usesRegularExpression: true),
+            maximumMatches: 2
+        )
+        XCTAssertEqual(regex.matches.count, 2)
+        XCTAssertTrue(regex.isTruncated)
+        XCTAssertNil(regex.errorMessage)
+
+        let invalid = ConsoleSearchEngine.search(
+            in: text,
+            query: "[unterminated",
+            options: ConsoleSearchOptions(isCaseSensitive: false, usesRegularExpression: true)
+        )
+        XCTAssertTrue(invalid.matches.isEmpty)
+        XCTAssertNotNil(invalid.errorMessage)
+
+        let zeroWidth = ConsoleSearchEngine.search(
+            in: text,
+            query: "^",
+            options: ConsoleSearchOptions(isCaseSensitive: false, usesRegularExpression: true)
+        )
+        XCTAssertTrue(zeroWidth.matches.isEmpty)
+        XCTAssertNil(zeroWidth.errorMessage)
+    }
+
+    func testConsoleSearchEngineStepIndexWrapsAround() {
+        XCTAssertNil(ConsoleSearchEngine.stepIndex(current: nil, count: 0, direction: .next))
+        XCTAssertEqual(ConsoleSearchEngine.stepIndex(current: nil, count: 3, direction: .next), 0)
+        XCTAssertEqual(ConsoleSearchEngine.stepIndex(current: 0, count: 3, direction: .next), 1)
+        XCTAssertEqual(ConsoleSearchEngine.stepIndex(current: 2, count: 3, direction: .next), 0)
+        XCTAssertEqual(ConsoleSearchEngine.stepIndex(current: 0, count: 3, direction: .previous), 2)
+        XCTAssertEqual(ConsoleSearchEngine.stepIndex(current: nil, count: 3, direction: .previous), 2)
+    }
 }

@@ -330,6 +330,7 @@ private struct AdvancedParametersPopover: View {
 private struct ReceiveConsole: View {
     @ObservedObject var model: SessionViewModel
     @Environment(\.appFontScale) private var fontScale
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let revision = model.recordsRevision
@@ -363,7 +364,14 @@ private struct ReceiveConsole: View {
                     hexPresentation: model.hexPresentation,
                     fontSize: DesignTokens.monoFontSize(scale: fontScale),
                     lineSpacing: model.consoleLineSpacing.points,
-                    followsLatest: model.followsLatest && !model.isPaused
+                    followsLatest: model.followsLatest && !model.isPaused && !(model.isSearchPresented && !model.searchQuery.isEmpty),
+                    isSearchPresented: model.isSearchPresented,
+                    searchQuery: model.searchQuery,
+                    searchOptions: model.searchOptions,
+                    searchNavigation: model.searchNavigationRequest,
+                    onSearchSnapshotChanged: { snapshot in
+                        model.updateSearchSnapshot(snapshot)
+                    }
                 )
 
                 if model.visibleRecords.isEmpty {
@@ -378,6 +386,20 @@ private struct ReceiveConsole: View {
                     .allowsHitTesting(false)
                 }
             }
+            .overlay(alignment: .topTrailing) {
+                if model.isSearchPresented {
+                    ConsoleSearchBar(model: model)
+                        .padding(.top, DesignTokens.compactSpacing)
+                        .padding(.trailing, DesignTokens.standardSpacing)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: model.isSearchPresented)
+            .onExitCommand {
+                if model.isSearchPresented {
+                    model.dismissSearch()
+                }
+            }
             .background(Color.consoleSurface)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("console.surface")
@@ -385,6 +407,241 @@ private struct ReceiveConsole: View {
             .padding(.vertical, DesignTokens.panelVerticalSpacing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct ConsoleSearchBar: View {
+    @ObservedObject var model: SessionViewModel
+    @Environment(\.appFontScale) private var fontScale
+
+    var body: some View {
+        HStack(spacing: 6) {
+            HStack(spacing: 4) {
+                Image(systemName: "magnifyingglass")
+                    .foregroundStyle(.secondary)
+                    .accessibilityHidden(true)
+
+                ConsoleSearchField(
+                    text: $model.searchQuery,
+                    placeholder: L10n.searchPlaceholder,
+                    fontSize: AppFontRole.control.baseSize * fontScale.multiplier,
+                    focusRequestID: model.searchFocusRequestID,
+                    onNext: { model.findNext() },
+                    onPrevious: { model.findPrevious() },
+                    onClose: { model.dismissSearch() }
+                )
+                .frame(width: 180 * max(1, fontScale.multiplier), height: max(20, 20 * fontScale.multiplier))
+
+                if !model.searchQuery.isEmpty {
+                    Button {
+                        model.searchQuery = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索内容")
+                    .accessibilityIdentifier("console.search.clear")
+                }
+            }
+            .padding(.horizontal, DesignTokens.compactSpacing)
+            .padding(.vertical, 4)
+            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
+
+            HStack(spacing: 2) {
+                SearchOptionToggleButton(
+                    title: "Aa",
+                    isOn: $model.searchCaseSensitive,
+                    accessibilityLabel: L10n.searchCaseSensitive,
+                    identifier: "console.search.case-sensitive"
+                )
+                SearchOptionToggleButton(
+                    title: ".*",
+                    isOn: $model.searchUsesRegex,
+                    accessibilityLabel: L10n.searchRegex,
+                    identifier: "console.search.regex"
+                )
+            }
+
+            if !model.searchStatusText.isEmpty {
+                Text(model.searchStatusText)
+                    .appFont(.callout)
+                    .monospacedDigit()
+                    .foregroundStyle(statusColor)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .frame(minWidth: 48, alignment: .trailing)
+                    .help(model.searchErrorMessage ?? model.searchStatusText)
+                    .accessibilityIdentifier("console.search.count")
+            }
+
+            Divider()
+                .frame(height: 16)
+
+            HStack(spacing: 2) {
+                Button { model.findPrevious() } label: {
+                    Image(systemName: "chevron.up")
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.hasSearchMatches)
+                .help("\(L10n.searchPrevious) (⇧↵ / ⇧⌘G)")
+                .accessibilityLabel(L10n.searchPrevious)
+                .accessibilityIdentifier("console.search.previous")
+
+                Button { model.findNext() } label: {
+                    Image(systemName: "chevron.down")
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!model.hasSearchMatches)
+                .help("\(L10n.searchNext) (↵ / ⌘G)")
+                .accessibilityLabel(L10n.searchNext)
+                .accessibilityIdentifier("console.search.next")
+
+                Button { model.dismissSearch() } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.borderless)
+                .help("\(L10n.searchClose) (Esc)")
+                .accessibilityLabel(L10n.searchClose)
+                .accessibilityIdentifier("console.search.close")
+            }
+        }
+        .appFont(.control)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .sessionGlass(cornerRadius: DesignTokens.containerCornerRadius)
+        .overlay {
+            RoundedRectangle(cornerRadius: DesignTokens.containerCornerRadius, style: .continuous)
+                .strokeBorder(Color.panelSeparator)
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("console.search.bar")
+    }
+
+    private var statusColor: Color {
+        if model.searchErrorMessage != nil { return .sessionError }
+        if !model.searchQuery.isEmpty && !model.hasSearchMatches { return .sessionAttention }
+        return .secondary
+    }
+}
+
+private struct SearchOptionToggleButton: View {
+    let title: String
+    @Binding var isOn: Bool
+    let accessibilityLabel: String
+    let identifier: String
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            Text(verbatim: title)
+                .appFont(.callout, weight: .medium)
+                .monospaced()
+                .frame(minWidth: 24, minHeight: 22)
+                .padding(.horizontal, 4)
+                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .background(
+                    RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius, style: .continuous)
+                        .fill(isOn ? Color.accentColor.opacity(0.16) : Color.clear)
+                )
+                .overlay {
+                    RoundedRectangle(cornerRadius: DesignTokens.controlCornerRadius, style: .continuous)
+                        .strokeBorder(isOn ? Color.accentColor.opacity(0.55) : Color.clear)
+                }
+        }
+        .buttonStyle(.plain)
+        .help(accessibilityLabel)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(isOn ? "on" : "off")
+        .accessibilityIdentifier(identifier)
+    }
+}
+
+private struct ConsoleSearchField: NSViewRepresentable {
+    @Binding var text: String
+    let placeholder: String
+    let fontSize: CGFloat
+    let focusRequestID: Int
+    let onNext: () -> Void
+    let onPrevious: () -> Void
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField(string: text)
+        field.delegate = context.coordinator
+        field.placeholderString = placeholder
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.lineBreakMode = .byTruncatingHead
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.font = NSFont.systemFont(ofSize: fontSize)
+        field.setAccessibilityIdentifier("console.search.field")
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        field.placeholderString = placeholder
+        field.font = NSFont.systemFont(ofSize: fontSize)
+        if !context.coordinator.isEditing, field.stringValue != text {
+            field.stringValue = text
+        }
+        if context.coordinator.lastFocusRequestID != focusRequestID {
+            context.coordinator.lastFocusRequestID = focusRequestID
+            DispatchQueue.main.async { [weak field] in
+                guard let field, let window = field.window else { return }
+                if window.firstResponder !== field.currentEditor() {
+                    window.makeFirstResponder(field)
+                }
+                field.currentEditor()?.selectAll(nil)
+            }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: ConsoleSearchField
+        var isEditing = false
+        var lastFocusRequestID = -1
+
+        init(_ parent: ConsoleSearchField) {
+            self.parent = parent
+        }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            isEditing = true
+            parent.text = field.stringValue
+            isEditing = false
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+                if NSApp.currentEvent?.modifierFlags.contains(.shift) == true {
+                    parent.onPrevious()
+                } else {
+                    parent.onNext()
+                }
+                return true
+            }
+            if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+                parent.onClose()
+                return true
+            }
+            return false
+        }
     }
 }
 
@@ -432,6 +689,10 @@ private struct ConsoleToolbar: View {
                     .disabled(model.visibleRecords.isEmpty)
                     .accessibilityIdentifier("console.clear")
                     .help(L10n.clear)
+                Button(L10n.find, systemImage: "magnifyingglass") { model.toggleSearch() }
+                    .toolbarIconControl()
+                    .accessibilityIdentifier("console.search")
+                    .help("\(L10n.find) (⌘F)")
             }
             Picker("", selection: $model.receiveFormat) {
                 Text("ASCII").tag(DisplayFormat.ascii)
@@ -549,6 +810,11 @@ private struct ConsoleTextView: NSViewRepresentable {
     let fontSize: Double
     let lineSpacing: CGFloat
     let followsLatest: Bool
+    let isSearchPresented: Bool
+    let searchQuery: String
+    let searchOptions: ConsoleSearchOptions
+    let searchNavigation: ConsoleSearchNavigation
+    let onSearchSnapshotChanged: @MainActor (ConsoleSearchSnapshot) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -570,6 +836,7 @@ private struct ConsoleTextView: NSViewRepresentable {
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.onSearchSnapshotChanged = onSearchSnapshotChanged
         context.coordinator.update(
             records: records,
             format: format,
@@ -578,19 +845,45 @@ private struct ConsoleTextView: NSViewRepresentable {
             hexPresentation: hexPresentation,
             fontSize: fontSize,
             lineSpacing: lineSpacing,
-            followsLatest: followsLatest
+            followsLatest: followsLatest,
+            isSearchPresented: isSearchPresented,
+            searchQuery: searchQuery,
+            searchOptions: searchOptions,
+            searchNavigation: searchNavigation
         )
     }
 
     @MainActor
     final class Coordinator {
+        private static let searchMatchHighlightColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor.systemYellow.withAlphaComponent(0.26)
+                : NSColor.systemYellow.withAlphaComponent(0.32)
+        }
+        private static let searchActiveHighlightColor = NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                ? NSColor.systemOrange.withAlphaComponent(0.68)
+                : NSColor.systemOrange.withAlphaComponent(0.55)
+        }
+
         weak var textView: NSTextView?
+        var onSearchSnapshotChanged: (@MainActor (ConsoleSearchSnapshot) -> Void)?
         private var assembler = ConsoleLineAssembler()
         private var renderedCount = 0
         private var lastRenderedID: UUID?
         private var renderKey = ""
         private var committedLength = 0
         private var scrollScheduled = false
+        private var isSearchActive = false
+        private var searchMatches: [NSRange] = []
+        private var currentMatchIndex: Int?
+        private var searchIsTruncated = false
+        private var searchErrorMessage: String?
+        private var lastSearchSignature = ""
+        private var lastNavigationID = 0
+        private var lastReportedSnapshot: ConsoleSearchSnapshot?
+        private var pendingSearchWorkItem: DispatchWorkItem?
+        private var pendingSearchAnchorLocation: Int?
         /// Soft cap on rendered characters; old text is trimmed from the top.
         private let maximumCharacters = 2_000_000
         private let formatter: DateFormatter = {
@@ -607,7 +900,11 @@ private struct ConsoleTextView: NSViewRepresentable {
             hexPresentation: HexPresentation,
             fontSize: Double,
             lineSpacing: CGFloat,
-            followsLatest: Bool
+            followsLatest: Bool,
+            isSearchPresented: Bool,
+            searchQuery: String,
+            searchOptions: ConsoleSearchOptions,
+            searchNavigation: ConsoleSearchNavigation
         ) {
             guard let textView else { return }
             let font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
@@ -619,9 +916,13 @@ private struct ConsoleTextView: NSViewRepresentable {
                 && records.count >= renderedCount
                 && (renderedCount == 0 || records[renderedCount - 1].id == lastRenderedID)
 
+            var didRebuild = false
+            var didAppend = false
+            var trimmedLength = 0
+
             if canAppend {
                 if records.count > renderedCount {
-                    append(
+                    trimmedLength = append(
                         Array(records[renderedCount...]),
                         into: textView,
                         font: font,
@@ -631,9 +932,10 @@ private struct ConsoleTextView: NSViewRepresentable {
                         textEncoding: textEncoding,
                         hexPresentation: hexPresentation
                     )
+                    didAppend = true
                 }
             } else {
-                rebuild(
+                trimmedLength = rebuild(
                     records,
                     into: textView,
                     font: font,
@@ -644,12 +946,255 @@ private struct ConsoleTextView: NSViewRepresentable {
                     hexPresentation: hexPresentation
                 )
                 renderKey = key
+                didRebuild = true
             }
 
             renderedCount = records.count
             lastRenderedID = records.last?.id
+
+            updateSearch(
+                isPresented: isSearchPresented,
+                query: searchQuery,
+                options: searchOptions,
+                navigation: searchNavigation,
+                textRebuilt: didRebuild,
+                textAppended: didAppend,
+                trimmedLength: trimmedLength,
+                into: textView
+            )
+
             if followsLatest {
                 scheduleScrollToEnd()
+            }
+        }
+
+        private func updateSearch(
+            isPresented: Bool,
+            query: String,
+            options: ConsoleSearchOptions,
+            navigation: ConsoleSearchNavigation,
+            textRebuilt: Bool,
+            textAppended: Bool,
+            trimmedLength: Int,
+            into textView: NSTextView
+        ) {
+            guard isPresented else {
+                cancelPendingSearch()
+                if isSearchActive || !searchMatches.isEmpty || !lastSearchSignature.isEmpty {
+                    clearSearchHighlights(in: textView)
+                    searchMatches = []
+                    currentMatchIndex = nil
+                    searchIsTruncated = false
+                    searchErrorMessage = nil
+                    lastSearchSignature = ""
+                    isSearchActive = false
+                    reportSnapshotIfNeeded(.empty)
+                }
+                lastNavigationID = navigation.id
+                return
+            }
+
+            isSearchActive = true
+            let signature = "\(query)|\(options.isCaseSensitive)|\(options.usesRegularExpression)"
+            let queryChanged = signature != lastSearchSignature
+            let navigationTriggered = navigation.id != lastNavigationID
+
+            if query.isEmpty {
+                cancelPendingSearch()
+                lastSearchSignature = signature
+                lastNavigationID = navigation.id
+                if !searchMatches.isEmpty || searchErrorMessage != nil {
+                    clearSearchHighlights(in: textView)
+                }
+                searchMatches = []
+                currentMatchIndex = nil
+                searchIsTruncated = false
+                searchErrorMessage = nil
+                reportSnapshotIfNeeded(.empty)
+                return
+            }
+
+            if queryChanged || textRebuilt {
+                cancelPendingSearch()
+                lastSearchSignature = signature
+                lastNavigationID = navigation.id
+                let preserveAnchor = !queryChanged ? activeMatchLocation(adjustedBy: trimmedLength) : nil
+                performSearch(
+                    in: textView,
+                    query: query,
+                    options: options,
+                    anchorLocation: preserveAnchor,
+                    shouldScrollToActive: queryChanged || navigationTriggered,
+                    showIndicator: navigationTriggered
+                )
+                return
+            }
+
+            if navigationTriggered {
+                lastNavigationID = navigation.id
+                if pendingSearchWorkItem != nil {
+                    let anchor = pendingSearchAnchorLocation ?? activeMatchLocation(adjustedBy: trimmedLength)
+                    cancelPendingSearch()
+                    performSearch(
+                        in: textView,
+                        query: query,
+                        options: options,
+                        anchorLocation: anchor,
+                        shouldScrollToActive: false,
+                        showIndicator: false
+                    )
+                }
+                navigate(direction: navigation.direction, in: textView)
+                return
+            }
+
+            if textAppended {
+                let anchor = pendingSearchAnchorLocation.map { max(0, $0 - trimmedLength) }
+                    ?? activeMatchLocation(adjustedBy: trimmedLength)
+                scheduleSearch(in: textView, query: query, options: options, anchorLocation: anchor)
+            }
+        }
+
+        private func scheduleSearch(
+            in textView: NSTextView,
+            query: String,
+            options: ConsoleSearchOptions,
+            anchorLocation: Int?
+        ) {
+            pendingSearchWorkItem?.cancel()
+            pendingSearchAnchorLocation = anchorLocation
+            let work = DispatchWorkItem { [weak self, weak textView] in
+                guard let self, let textView else { return }
+                let anchor = self.pendingSearchAnchorLocation
+                self.pendingSearchWorkItem = nil
+                self.pendingSearchAnchorLocation = nil
+                guard self.isSearchActive else { return }
+                self.performSearch(
+                    in: textView,
+                    query: query,
+                    options: options,
+                    anchorLocation: anchor,
+                    shouldScrollToActive: false,
+                    showIndicator: false
+                )
+            }
+            pendingSearchWorkItem = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        }
+
+        private func cancelPendingSearch() {
+            pendingSearchWorkItem?.cancel()
+            pendingSearchWorkItem = nil
+            pendingSearchAnchorLocation = nil
+        }
+
+        private func activeMatchLocation(adjustedBy trimmedLength: Int) -> Int? {
+            guard let index = currentMatchIndex, index >= 0, index < searchMatches.count else { return nil }
+            return max(0, searchMatches[index].location - trimmedLength)
+        }
+
+        private func performSearch(
+            in textView: NSTextView,
+            query: String,
+            options: ConsoleSearchOptions,
+            anchorLocation: Int?,
+            shouldScrollToActive: Bool,
+            showIndicator: Bool
+        ) {
+            let result = ConsoleSearchEngine.search(in: textView.string, query: query, options: options)
+            searchMatches = result.matches
+            searchIsTruncated = result.isTruncated
+            searchErrorMessage = result.errorMessage
+
+            if searchMatches.isEmpty {
+                currentMatchIndex = nil
+            } else if let anchorLocation {
+                currentMatchIndex = searchMatches.firstIndex(where: { $0.location >= anchorLocation }) ?? (searchMatches.count - 1)
+            } else {
+                currentMatchIndex = preferredMatchIndex(in: searchMatches, textView: textView)
+            }
+
+            applySearchHighlights(in: textView)
+            if shouldScrollToActive, let index = currentMatchIndex, index < searchMatches.count {
+                let range = searchMatches[index]
+                textView.scrollRangeToVisible(range)
+                if showIndicator {
+                    textView.showFindIndicator(for: range)
+                }
+            }
+            reportCurrentSnapshot()
+        }
+
+        private func preferredMatchIndex(in matches: [NSRange], textView: NSTextView) -> Int {
+            guard let layoutManager = textView.layoutManager,
+                  let container = textView.textContainer else { return 0 }
+            let visibleRect = textView.visibleRect
+            let glyphRange = layoutManager.glyphRange(forBoundingRect: visibleRect, in: container)
+            let visibleCharRange = layoutManager.characterRange(forGlyphRange: glyphRange, actualGlyphRange: nil)
+            return matches.firstIndex(where: { $0.location >= visibleCharRange.location }) ?? 0
+        }
+
+        private func navigate(direction: ConsoleSearchNavigation.Direction, in textView: NSTextView) {
+            guard let nextIndex = ConsoleSearchEngine.stepIndex(
+                current: currentMatchIndex,
+                count: searchMatches.count,
+                direction: direction
+            ) else { return }
+            let previousIndex = currentMatchIndex
+            currentMatchIndex = nextIndex
+
+            if let layoutManager = textView.layoutManager, let storage = textView.textStorage {
+                let length = storage.length
+                if let previousIndex, previousIndex >= 0, previousIndex < searchMatches.count {
+                    let previousRange = searchMatches[previousIndex]
+                    if NSMaxRange(previousRange) <= length {
+                        layoutManager.addTemporaryAttribute(.backgroundColor, value: Self.searchMatchHighlightColor, forCharacterRange: previousRange)
+                    }
+                }
+                let activeRange = searchMatches[nextIndex]
+                if NSMaxRange(activeRange) <= length {
+                    layoutManager.addTemporaryAttribute(.backgroundColor, value: Self.searchActiveHighlightColor, forCharacterRange: activeRange)
+                    textView.scrollRangeToVisible(activeRange)
+                    textView.showFindIndicator(for: activeRange)
+                }
+            }
+            reportCurrentSnapshot()
+        }
+
+        private func clearSearchHighlights(in textView: NSTextView) {
+            guard let layoutManager = textView.layoutManager,
+                  let storage = textView.textStorage,
+                  storage.length > 0 else { return }
+            layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: NSRange(location: 0, length: storage.length))
+        }
+
+        private func applySearchHighlights(in textView: NSTextView) {
+            clearSearchHighlights(in: textView)
+            guard let layoutManager = textView.layoutManager,
+                  let storage = textView.textStorage else { return }
+            let length = storage.length
+            for (index, range) in searchMatches.enumerated() {
+                guard NSMaxRange(range) <= length else { continue }
+                let color = (index == currentMatchIndex) ? Self.searchActiveHighlightColor : Self.searchMatchHighlightColor
+                layoutManager.addTemporaryAttribute(.backgroundColor, value: color, forCharacterRange: range)
+            }
+        }
+
+        private func reportCurrentSnapshot() {
+            let snapshot = ConsoleSearchSnapshot(
+                matchCount: searchMatches.count,
+                currentIndex: currentMatchIndex,
+                isTruncated: searchIsTruncated,
+                errorMessage: searchErrorMessage
+            )
+            reportSnapshotIfNeeded(snapshot)
+        }
+
+        private func reportSnapshotIfNeeded(_ snapshot: ConsoleSearchSnapshot) {
+            guard snapshot != lastReportedSnapshot else { return }
+            lastReportedSnapshot = snapshot
+            DispatchQueue.main.async { [weak self] in
+                self?.onSearchSnapshotChanged?(snapshot)
             }
         }
 
@@ -667,8 +1212,9 @@ private struct ConsoleTextView: NSViewRepresentable {
             }
         }
 
-        private func trimIfNeeded(_ storage: NSTextStorage) {
-            guard storage.length > maximumCharacters else { return }
+        @discardableResult
+        private func trimIfNeeded(_ storage: NSTextStorage) -> Int {
+            guard storage.length > maximumCharacters else { return 0 }
             // Trim to half the cap so the O(n) edit is amortized.
             let target = storage.length - maximumCharacters / 2
             let string = storage.string as NSString
@@ -680,6 +1226,7 @@ private struct ConsoleTextView: NSViewRepresentable {
             }
             storage.deleteCharacters(in: NSRange(location: 0, length: cut))
             committedLength = max(0, committedLength - cut)
+            return cut
         }
 
         private func rebuild(
@@ -691,7 +1238,7 @@ private struct ConsoleTextView: NSViewRepresentable {
             showsTimestamp: Bool,
             textEncoding: TextEncodingPreference,
             hexPresentation: HexPresentation
-        ) {
+        ) -> Int {
             assembler.reset()
             let complete = NSMutableAttributedString()
             for record in records {
@@ -706,8 +1253,9 @@ private struct ConsoleTextView: NSViewRepresentable {
             if let pending = assembler.pendingLine(format: format, encoding: textEncoding) {
                 storage.append(attributed(pending, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
             }
-            trimIfNeeded(storage)
+            let trimmed = trimIfNeeded(storage)
             storage.endEditing()
+            return trimmed
         }
 
         private func append(
@@ -719,7 +1267,7 @@ private struct ConsoleTextView: NSViewRepresentable {
             showsTimestamp: Bool,
             textEncoding: TextEncodingPreference,
             hexPresentation: HexPresentation
-        ) {
+        ) -> Int {
             let complete = NSMutableAttributedString()
             for record in newRecords {
                 for line in assembler.consume(record, format: format, encoding: textEncoding, hexPresentation: hexPresentation) {
@@ -736,8 +1284,9 @@ private struct ConsoleTextView: NSViewRepresentable {
             if let pending = assembler.pendingLine(format: format, encoding: textEncoding) {
                 storage.append(attributed(pending, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
             }
-            trimIfNeeded(storage)
+            let trimmed = trimIfNeeded(storage)
             storage.endEditing()
+            return trimmed
         }
 
         private func attributed(
