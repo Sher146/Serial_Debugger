@@ -7,7 +7,7 @@
 [![Platform](https://img.shields.io/badge/platform-macOS%2014%2B-lightgrey)](#环境要求)
 [![License](https://img.shields.io/github/license/Sher146/Serial_Debugger?label=license&color=green)](LICENSE)
 
-面向 macOS 的多窗口串口监视与调试工具，界面为简体中文。连接串口后即可实时查看收发数据：用 ASCII 或 HEX 阅读、按时间戳定位问题、用 `⌘F` 搜索输出内容、以手动/循环发送和预设完成日常调试，并把整段会话写入 NDJSON 或纯文本（`.txt`）日志。
+面向 macOS 的多窗口串口监视与调试工具，界面为简体中文。连接串口后即可实时查看收发数据：用 ASCII 或 HEX 阅读、按时间戳定位问题、用 `⌘F` 搜索输出内容、以手动/循环发送和预设完成日常调试，把整段会话写入 NDJSON 或纯文本（`.txt`）日志，并可通过内置本地 MCP Server 与 AI 助手实时协同排查硬件问题。
 
 原生 SwiftUI 实现，无第三方依赖；发布包为 Apple Silicon 与 Intel 通用二进制，最低运行 macOS 14。
 
@@ -15,7 +15,7 @@
 
 *上图：已连接的会话——顶部为端口/波特率/参数与连接控制，左侧为收发记录，右侧为预设检查器，底部状态栏显示 RX/TX 字节数与日志状态。*
 
-> 本文中的截图均取自应用真实界面（通过内置的确定性场景替身展示一次连接与回环收发）。当前版本 **1.0.8**，变更见 [更新日志](CHANGELOG.md)。
+> 本文中的截图均取自应用真实界面（通过内置的确定性场景替身展示一次连接与回环收发）。当前版本 **1.0.9**，变更见 [更新日志](CHANGELOG.md)。
 >
 > 工程部署目标为 **macOS 14.0**，以 macOS 26+ 的 Liquid Glass 为优先体验、低版本回退到系统 Material。当前已在 macOS 27 本机与 macOS 15 CI 验证；**macOS 14 的 App 运行时尚未实机验证**，编译需要 macOS 26+ SDK（见下文）。
 
@@ -47,8 +47,14 @@
 ### 日志与设置
 
 - 日志手动启停：支持 **NDJSON（`.ndjson`）** 与 **纯文本（`.txt`）** 两种保存格式，文件名自动带前缀与串口名（`前缀-串口名-时间戳`），可配置目录、前缀、单文件轮转与“连接后自动记录”
-- 设置窗口（`⌘,`）：外观模式、5 档全局字体大小、默认数据格式、内存缓存上限、日志策略与会话恢复
+- 设置窗口（`⌘,`）：外观模式、5 档全局字体大小、默认数据格式、内存缓存上限、日志策略、会话恢复与 AI 协作（MCP）
 - 菜单命令与快捷键覆盖刷新、连接、发送、查找、暂停、清空与日志
+
+### AI 协作（本地 MCP Server）
+
+- 内置零依赖的本地 **Streamable HTTP MCP Server**（默认关闭，仅监听 `127.0.0.1:47321`，支持 Bearer Token 鉴权与 `Host`/`Origin` 校验），与 GUI 共享串口连接、不抢占端口
+- 提供 7 个工具：`list_sessions`、`read_output`（增量游标与标记切片）、`search_output`、`wait_for_output`、`add_marker`、`send_data`、`get_log_file_info`
+- 默认只读；可在「设置 → AI 协作 (MCP)」单独开启「允许 AI 向串口发送数据」，并一键复制客户端配置 JSON（支持 Antigravity、Claude Code、Cursor 等）；AI 发送记录在控制台标注为 `TX [AI]` 并同步落盘日志
 
 ![HEX 显示、时间戳与日志记录中](Docs/Images/hex-logging.png)
 
@@ -117,7 +123,7 @@ open "$derived_data/Build/Products/Debug/SerialMonitor.app"
 
 ### 设置
 
-设置窗口采用固定侧栏，分为常规、显示与可读性、数据格式、数据保留、日志、会话与预设六组；“保存”只应用当前草稿，取消不会改动已有配置。
+设置窗口采用固定侧栏，分为常规、显示与可读性、数据格式、数据保留、日志、会话与预设、AI 协作 (MCP) 七组；“保存”只应用当前草稿，取消不会改动已有配置。
 
 ![设置窗口](Docs/Images/settings.png)
 
@@ -181,9 +187,9 @@ xcodebuild \
 SerialMonitor/
   App/            应用入口、Commands、UI 测试场景注入
   Features/       SwiftUI 视图与 @MainActor ViewModel（Session、Settings）
-  Application/    SessionCoordinator、SessionClient/Event、TXSendQueue、LogServicing
+  Application/    SessionCoordinator、SessionClient/Event、TXSendQueue、LogServicing、MCPServer
   Domain/         模型、校验、状态机、编码器、RecordStore、Preferences/PresetStore
-  Infrastructure/ POSIX/termios 串口适配器、文件日志
+  Infrastructure/ POSIX/termios 串口适配器、本地 MCP HTTP 服务（NWListener）
   Shared/         DesignTokens、Localization、VisualEffectsSupport、WindowConfigurationBridge
   Tests/          Unit / PTY / UI 测试
 Packages/SerialCore/  SerialPorting 协议与值类型（唯一串口抽象）

@@ -110,7 +110,7 @@ final class MCPBridgeController: ObservableObject {
         self.preferencesStore = preferencesStore
         let initialSettings = preferencesStore?.load().mcpSettings ?? MCPSettings()
         self.settings = initialSettings
-        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8"
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.9"
         let router = MCPProtocolRouter(catalog: catalog, allowSend: initialSettings.allowSend, serverVersion: version)
         self.router = router
         self.server = LocalMCPHTTPServer(router: router)

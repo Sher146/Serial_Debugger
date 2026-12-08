@@ -2,6 +2,18 @@
 
 本项目遵循语义化版本。安装与首次打开说明见 [README](README.md#下载安装release)。
 
+## [1.0.9] - 2026-12-08
+
+### 新增
+- 内置本地 **MCP Server（Streamable HTTP）**，允许 AI 编程助手（Antigravity、Claude Code、Cursor 等）直接接入正在运行的串口会话窗口，人机共享同一串口连接而互不抢占端口。
+- 提供 7 个核心 MCP 工具：`list_sessions`、`read_output`（支持 `after_seq` 增量分页、`since_marker` 切片与裁剪边界提示）、`search_output`（普通/正则与上下文行）、`wait_for_output`（事件驱动等待匹配输出）、`add_marker`（内存与日志同步插入时间戳标记）、`send_data`（可选 `wait_for_pattern` 发收联动）与 `get_log_file_info`。
+- 设置窗口新增 **「AI 协作 (MCP)」** 分组（应用级配置，跨窗口统一生效）：默认关闭，支持自定义端口、随机访问令牌管理、一键复制标准客户端配置 JSON，以及默认关闭的独立开关「允许 AI 向串口发送数据」。
+- 控制台将 AI 发送指令标注为 `TX [AI]`，TXT / NDJSON 日志同步记录 AI 来源与 `[MARKER]` 标记；主窗口状态栏在 MCP 运行时显示 `MCP :<端口>`。
+
+### 安全与稳定性
+- 仅绑定本机回环地址 `127.0.0.1`，强制 Bearer Token 常数时间校验与 `Host` / `Origin` 校验，并补充 `com.apple.security.network.server` 沙盒权限。
+- 为本地 HTTP 服务增加最大并发连接数上限（32）、请求读取超时（10 秒返回 `408`）、停止服务时立即取消在途请求，以及 `send_data` 写入串口前的正则预校验与频控/大小限制。
+
 ## [1.0.8] - 2026-12-08
 
 ### 新增
