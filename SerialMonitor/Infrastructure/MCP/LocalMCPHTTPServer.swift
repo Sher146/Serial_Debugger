@@ -166,6 +166,7 @@ actor LocalMCPHTTPServer {
     private let router: MCPProtocolRouter
     private let queue = DispatchQueue(label: "com.serialmonitor.mcp.http", qos: .userInitiated)
     private var listener: NWListener?
+    private var activeConnections: [ObjectIdentifier: ConnectionHandler] = [:]
     private var authToken = ""
     private var activePort: Int?
     private var statusHandler: (@Sendable (MCPServerStatus) -> Void)?
@@ -223,6 +224,11 @@ actor LocalMCPHTTPServer {
         listener?.newConnectionHandler = nil
         listener?.cancel()
         listener = nil
+        let connections = Array(activeConnections.values)
+        activeConnections.removeAll()
+        for handler in connections {
+            handler.cancel()
+        }
         activePort = nil
         publishStatus(.stopped)
     }
@@ -247,13 +253,27 @@ actor LocalMCPHTTPServer {
     }
 
     private func accept(_ connection: NWConnection) {
-        let handler = ConnectionHandler(connection: connection, queue: queue) { [weak self] request in
-            guard let self else {
-                return MCPHTTPCodec.encodeResponse(statusCode: 500, body: Data("{\"error\":\"Server stopped\"}".utf8))
+        let handler = ConnectionHandler(
+            connection: connection,
+            queue: queue,
+            responder: { [weak self] request in
+                guard let self else {
+                    return MCPHTTPCodec.encodeResponse(statusCode: 500, body: Data("{\"error\":\"Server stopped\"}".utf8))
+                }
+                return await self.handle(request)
+            },
+            onClose: { [weak self] id in
+                Task { [weak self] in
+                    await self?.removeConnection(id)
+                }
             }
-            return await self.handle(request)
-        }
+        )
+        activeConnections[handler.id] = handler
         handler.start()
+    }
+
+    private func removeConnection(_ id: ObjectIdentifier) {
+        activeConnections.removeValue(forKey: id)
     }
 
     func handle(_ request: MCPHTTPRequest) async -> Data {
@@ -324,25 +344,36 @@ actor LocalMCPHTTPServer {
 
 /// Manages a single HTTP/1.1 connection exclusively on `queue`.
 private final class ConnectionHandler: @unchecked Sendable {
+    var id: ObjectIdentifier { ObjectIdentifier(self) }
+
     private let connection: NWConnection
     private let queue: DispatchQueue
     private let responder: @Sendable (MCPHTTPRequest) async -> Data
+    private let onClose: @Sendable (ObjectIdentifier) -> Void
     private var buffer = Data()
     private var finished = false
 
     init(
         connection: NWConnection,
         queue: DispatchQueue,
-        responder: @escaping @Sendable (MCPHTTPRequest) async -> Data
+        responder: @escaping @Sendable (MCPHTTPRequest) async -> Data,
+        onClose: @escaping @Sendable (ObjectIdentifier) -> Void
     ) {
         self.connection = connection
         self.queue = queue
         self.responder = responder
+        self.onClose = onClose
     }
 
     func start() {
         connection.start(queue: queue)
         receiveNext()
+    }
+
+    func cancel() {
+        queue.async { [weak self] in
+            self?.finish()
+        }
     }
 
     private func receiveNext() {
@@ -368,8 +399,7 @@ private final class ConnectionHandler: @unchecked Sendable {
                 }
             }
             if isComplete || error != nil {
-                self.finished = true
-                self.connection.cancel()
+                self.finish()
                 return
             }
             self.receiveNext()
@@ -377,8 +407,18 @@ private final class ConnectionHandler: @unchecked Sendable {
     }
 
     private func sendAndClose(_ data: Data) {
+        let handlerID = id
+        let closeCallback = onClose
         connection.send(content: data, completion: .contentProcessed { [connection] _ in
             connection.cancel()
+            closeCallback(handlerID)
         })
+    }
+
+    private func finish() {
+        guard !finished else { return }
+        finished = true
+        connection.cancel()
+        onClose(id)
     }
 }

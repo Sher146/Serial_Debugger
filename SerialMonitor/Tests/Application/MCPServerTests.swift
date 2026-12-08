@@ -207,6 +207,151 @@ final class MCPServerTests: XCTestCase {
         XCTAssertTrue(String(decoding: ok, as: UTF8.self).hasPrefix("HTTP/1.1 200"))
     }
 
+    func testLocalMCPHTTPServerServesRealLoopbackRequests() async throws {
+        let router = MCPProtocolRouter(catalog: MCPSessionCatalog())
+        let server = LocalMCPHTTPServer(router: router)
+        let token = "loopback-test-token"
+        let statusBox = StatusRecorder()
+        await server.setStatusHandler { status in
+            Task { await statusBox.record(status) }
+        }
+
+        await server.start(port: 0, authToken: token)
+        try await waitUntil { await statusBox.runningPort() != nil }
+        let port = try XCTUnwrap(await statusBox.runningPort())
+
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+
+        let healthURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/health"))
+        let (healthData, healthResponse) = try await session.data(from: healthURL)
+        let healthHTTP = try XCTUnwrap(healthResponse as? HTTPURLResponse)
+        XCTAssertEqual(healthHTTP.statusCode, 200)
+        XCTAssertTrue(String(decoding: healthData, as: UTF8.self).contains("serial-monitor-mcp"))
+
+        let mcpURL = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/mcp"))
+        var unauthReq = URLRequest(url: mcpURL)
+        unauthReq.httpMethod = "POST"
+        unauthReq.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}".utf8)
+        let (_, unauthResp) = try await session.data(for: unauthReq)
+        XCTAssertEqual((unauthResp as? HTTPURLResponse)?.statusCode, 401)
+
+        var authedReq = URLRequest(url: mcpURL)
+        authedReq.httpMethod = "POST"
+        authedReq.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        authedReq.httpBody = Data("{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}".utf8)
+        let (authedData, authedResp) = try await session.data(for: authedReq)
+        XCTAssertEqual((authedResp as? HTTPURLResponse)?.statusCode, 200)
+        let decoded = try JSONDecoder().decode(MCPJSONValue.self, from: authedData)
+        XCTAssertEqual(decoded.objectValue?["id"]?.intValue, 7)
+
+        await server.stop()
+    }
+
+    func testMCPReadOutputPaginationDoesNotSkipRecordsOrSplitMultiLineSequences() async throws {
+        let port = MockSerialPort()
+        await port.setPorts([SerialPortDescriptor(path: "/dev/cu.mcp-page", displayName: "cu.mcp-page")])
+        let coordinator = SessionCoordinator(serialPort: port)
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mcp-page", baudRate: 115_200))
+
+        let catalog = MCPSessionCatalog()
+        await catalog.register(
+            id: "win-1",
+            backend: coordinator,
+            displayContext: MCPSessionDisplayContext(
+                portPath: "/dev/cu.mcp-page",
+                portName: "cu.mcp-page",
+                baudRate: 115_200,
+                receiveFormat: .ascii,
+                textEncoding: .utf8,
+                hexPresentation: HexPresentation()
+            )
+        )
+        let router = MCPProtocolRouter(catalog: catalog)
+
+        await port.emitIncoming(Data("L1A-0123456789\nL1B-0123456789\n".utf8))
+        try await waitUntil { await coordinator.latestSequence() >= 1 }
+        await port.emitIncoming(Data("L2A-0123456789\nL2B-0123456789\n".utf8))
+        try await waitUntil { await coordinator.latestSequence() >= 2 }
+        await port.emitIncoming(Data("L3A-0123456789\n".utf8))
+        try await waitUntil { await coordinator.latestSequence() >= 3 }
+
+        var cursor: UInt64 = 0
+        var collected: [String] = []
+        var pages = 0
+        while true {
+            pages += 1
+            XCTAssertLessThanOrEqual(pages, 10, "Pagination loop must terminate")
+            let page = try await callTool(router, name: "read_output", arguments: [
+                "after_seq": .int(Int64(cursor)),
+                "max_chars": .int(48),
+                "include_timestamps": .bool(false)
+            ])
+            XCTAssertEqual(page.isError, false)
+            if case .array(let items)? = page.json["lines"] {
+                collected.append(contentsOf: items.compactMap(\.stringValue))
+            }
+            let nextSeq = page.json["next_seq"]?.uint64Value ?? 0
+            let truncated = page.json["truncated"]?.boolValue ?? false
+            if !truncated {
+                XCTAssertEqual(nextSeq, 3)
+                break
+            }
+            XCTAssertGreaterThan(nextSeq, cursor, "Cursor must advance monotonically")
+            cursor = nextSeq
+        }
+
+        XCTAssertGreaterThanOrEqual(pages, 3)
+        XCTAssertEqual(collected, [
+            "[RX] L1A-0123456789",
+            "[RX] L1B-0123456789",
+            "[RX] L2A-0123456789",
+            "[RX] L2B-0123456789",
+            "[RX] L3A-0123456789"
+        ])
+        await coordinator.shutdown()
+    }
+
+    func testMCPSendDataCompletesWhenRecordsAreClearedDuringWrite() async throws {
+        let port = MockSerialPort()
+        await port.setPorts([SerialPortDescriptor(path: "/dev/cu.mcp-clear", displayName: "cu.mcp-clear")])
+        await port.configure(writeDelay: .milliseconds(120))
+        let coordinator = SessionCoordinator(serialPort: port)
+        await coordinator.connect(configuration: SerialConfiguration(path: "/dev/cu.mcp-clear", baudRate: 115_200))
+
+        let catalog = MCPSessionCatalog()
+        await catalog.register(
+            id: "win-1",
+            backend: coordinator,
+            displayContext: MCPSessionDisplayContext(
+                portPath: "/dev/cu.mcp-clear",
+                portName: "cu.mcp-clear",
+                baudRate: 115_200,
+                receiveFormat: .ascii,
+                textEncoding: .utf8,
+                hexPresentation: HexPresentation()
+            )
+        )
+        let router = MCPProtocolRouter(catalog: catalog, allowSend: true)
+
+        Task {
+            try? await Task.sleep(for: .milliseconds(30))
+            await coordinator.clearRecords()
+        }
+
+        let sendResult = try await callTool(router, name: "send_data", arguments: [
+            "payload": .string("AT"),
+            "format": .string("ascii"),
+            "line_ending": .string("crlf")
+        ])
+        XCTAssertEqual(sendResult.isError, false)
+        XCTAssertEqual(sendResult.json["sent"]?.boolValue, true)
+        let writes = await port.writes()
+        XCTAssertEqual(writes, [Data("AT\r\n".utf8)])
+
+        await coordinator.shutdown()
+    }
+
     private func rpc(_ router: MCPProtocolRouter, method: String, id: Int64, params: MCPJSONValue? = nil) async throws -> [String: MCPJSONValue] {
         var payload: [String: MCPJSONValue] = [
             "jsonrpc": .string("2.0"),
@@ -252,5 +397,18 @@ final class MCPServerTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTFail("Condition not met in time")
+    }
+}
+
+private actor StatusRecorder {
+    private var lastStatus: MCPServerStatus = .stopped
+
+    func record(_ status: MCPServerStatus) {
+        lastStatus = status
+    }
+
+    func runningPort() -> Int? {
+        if case .running(let port) = lastStatus { return port }
+        return nil
     }
 }

@@ -41,10 +41,6 @@ final class SessionViewModel: ObservableObject {
     @Published var autoRepetitionCountText = "" { didSet { persistIfNeeded() } }
     @Published var logFileNamePrefix = "serial-monitor" { didSet { persistIfNeeded() } }
     @Published var logFileFormat: LogFileFormat = .ndjson { didSet { persistIfNeeded() } }
-    @Published var mcpEnabled = false { didSet { persistIfNeeded() } }
-    @Published var mcpPort = 47_321 { didSet { persistIfNeeded() } }
-    @Published var mcpAllowSend = false { didSet { persistIfNeeded() } }
-    @Published var mcpAuthToken = "" { didSet { persistIfNeeded() } }
     @Published private(set) var sendValidationError: ValidationError?
     @Published var isSearchPresented = false
     @Published var searchQuery = ""
@@ -87,10 +83,6 @@ final class SessionViewModel: ObservableObject {
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
         logFileFormat = preferences.logFileFormat
-        mcpEnabled = preferences.mcpEnabled
-        mcpPort = preferences.mcpPort
-        mcpAllowSend = preferences.mcpAllowSend
-        mcpAuthToken = preferences.mcpAuthToken
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing
@@ -513,10 +505,6 @@ final class SessionViewModel: ObservableObject {
         preferences.showsPresets = showsPresets
         preferences.logFileNamePrefix = SafeFileName.sanitize(logFileNamePrefix)
         preferences.logFileFormat = logFileFormat
-        preferences.mcpEnabled = mcpEnabled
-        preferences.mcpPort = mcpPort
-        preferences.mcpAllowSend = mcpAllowSend
-        preferences.mcpAuthToken = mcpAuthToken
         preferences.appearance = appearance
         preferences.fontScale = fontScale
         preferences.consoleLineSpacing = consoleLineSpacing
@@ -537,10 +525,11 @@ final class SessionViewModel: ObservableObject {
     func applySettings(_ draft: AppPreferences) {
         var preferences = draft
         preferences.normalize()
-        if preferences.mcpEnabled && preferences.mcpAuthToken.isEmpty {
-            preferences.mcpAuthToken = MCPTokenGenerator.generate()
-        }
-        let previousDirectoryBookmark = preferencesStore.load().logDirectoryBookmark
+        let stored = preferencesStore.load()
+        // MCP settings are app-wide and owned by MCPBridgeController; never let
+        // a per-window session save overwrite revoked permissions or rotated tokens.
+        preferences.mcpSettings = stored.mcpSettings
+        let previousDirectoryBookmark = stored.logDirectoryBookmark
         isApplyingSettings = true
         configuration = preferences.defaultConfiguration
         receiveFormat = preferences.receiveFormat
@@ -551,10 +540,6 @@ final class SessionViewModel: ObservableObject {
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
         logFileFormat = preferences.logFileFormat
-        mcpEnabled = preferences.mcpEnabled
-        mcpPort = preferences.mcpPort
-        mcpAllowSend = preferences.mcpAllowSend
-        mcpAuthToken = preferences.mcpAuthToken
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing

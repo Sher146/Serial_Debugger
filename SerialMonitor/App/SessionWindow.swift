@@ -92,11 +92,13 @@ final class SessionWindowRegistry: ObservableObject {
 @MainActor
 final class MCPBridgeController: ObservableObject {
     @Published private(set) var status: MCPServerStatus = .stopped
+    @Published private(set) var settings: MCPSettings
 
     let catalog = MCPSessionCatalog()
     let router: MCPProtocolRouter
     let server: LocalMCPHTTPServer
 
+    private let preferencesStore: PreferencesStore?
     private var nextWindowNumber = 1
     private var windowIDs: [ObjectIdentifier: String] = [:]
     private var observers: [ObjectIdentifier: AnyCancellable] = [:]
@@ -105,8 +107,11 @@ final class MCPBridgeController: ObservableObject {
     private var appliedToken = ""
 
     init(preferencesStore: PreferencesStore? = nil, isUITesting: Bool = false) {
+        self.preferencesStore = preferencesStore
+        let initialSettings = preferencesStore?.load().mcpSettings ?? MCPSettings()
+        self.settings = initialSettings
         let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8"
-        let router = MCPProtocolRouter(catalog: catalog, allowSend: false, serverVersion: version)
+        let router = MCPProtocolRouter(catalog: catalog, allowSend: initialSettings.allowSend, serverVersion: version)
         self.router = router
         self.server = LocalMCPHTTPServer(router: router)
         Task { [weak self, server] in
@@ -116,11 +121,8 @@ final class MCPBridgeController: ObservableObject {
                 }
             }
         }
-        if !isUITesting, let preferencesStore {
-            let preferences = preferencesStore.load()
-            if preferences.mcpEnabled {
-                apply(preferences: preferences)
-            }
+        if !isUITesting, initialSettings.isEnabled {
+            applyRuntime(initialSettings)
         }
     }
 
@@ -166,11 +168,26 @@ final class MCPBridgeController: ObservableObject {
         }
     }
 
-    func apply(preferences: AppPreferences) {
-        Task { [router] in
-            await router.setAllowSend(preferences.mcpAllowSend)
+    func applySettings(_ newSettings: MCPSettings) {
+        var normalized = newSettings
+        normalized.normalize()
+        if normalized.isEnabled && normalized.authToken.isEmpty {
+            normalized.authToken = MCPTokenGenerator.generate()
         }
-        guard preferences.mcpEnabled else {
+        settings = normalized
+        if let preferencesStore {
+            var stored = preferencesStore.load()
+            stored.mcpSettings = normalized
+            preferencesStore.save(stored)
+        }
+        applyRuntime(normalized)
+    }
+
+    private func applyRuntime(_ configuration: MCPSettings) {
+        Task { [router] in
+            await router.setAllowSend(configuration.allowSend)
+        }
+        guard configuration.isEnabled else {
             if appliedEnabled {
                 appliedEnabled = false
                 appliedPort = 0
@@ -182,8 +199,8 @@ final class MCPBridgeController: ObservableObject {
             return
         }
 
-        let token = preferences.mcpAuthToken.isEmpty ? MCPTokenGenerator.generate() : preferences.mcpAuthToken
-        let port = preferences.mcpPort
+        let token = configuration.authToken.isEmpty ? MCPTokenGenerator.generate() : configuration.authToken
+        let port = configuration.port
         if !appliedEnabled || appliedPort != port {
             appliedEnabled = true
             appliedPort = port

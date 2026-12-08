@@ -6,6 +6,7 @@ actor MockSerialPort: SerialPorting {
     private var ports = [SerialPortDescriptor(path: "/dev/cu.mock")]
     private var writesStorage: [Data] = []
     private var openDelay: Duration?
+    private var writeDelay: Duration?
     private var writeError: Error?
     private var isOpen = false
     private let incomingPair = AsyncThrowingStream<Data, Error>.makeStream()
@@ -24,6 +25,7 @@ actor MockSerialPort: SerialPorting {
         guard isOpen else {
             throw SerialError(category: .writeFailed, operation: "write", message: "not open")
         }
+        if let writeDelay { try await Task.sleep(for: writeDelay) }
         if let writeError { throw writeError }
         writesStorage.append(data)
     }
@@ -31,8 +33,9 @@ actor MockSerialPort: SerialPorting {
     func incomingBytes() async -> AsyncThrowingStream<Data, Error> { incomingPair.stream }
     func connectionEvents() async -> AsyncStream<SerialConnectionEvent> { eventPair.stream }
 
-    func configure(openDelay: Duration? = nil, writeError: Error? = nil) {
+    func configure(openDelay: Duration? = nil, writeDelay: Duration? = nil, writeError: Error? = nil) {
         self.openDelay = openDelay
+        self.writeDelay = writeDelay
         self.writeError = writeError
     }
 

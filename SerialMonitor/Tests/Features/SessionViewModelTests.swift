@@ -355,6 +355,40 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertTrue(viewModel.canNavigateSearch)
     }
 
+    func testAnotherWindowCannotOverwriteRevokedMCPPermissionsOrRotatedToken() async {
+        let (store, presets) = makeStores()
+        var initial = store.load()
+        initial.mcpSettings = MCPSettings(isEnabled: false, port: 47_321, allowSend: true, authToken: "token-v1")
+        store.save(initial)
+
+        let controller = MCPBridgeController(preferencesStore: store, isUITesting: true)
+        let windowA = SessionViewModel(client: SessionClientStub(), preferencesStore: store, presetStore: presets)
+        let windowB = SessionViewModel(client: SessionClientStub(), preferencesStore: store, presetStore: presets)
+
+        // Window A revokes send permission and rotates the token at the app-wide controller.
+        controller.applySettings(MCPSettings(isEnabled: false, port: 47_321, allowSend: false, authToken: "token-v2"))
+        await eventually { await !controller.router.isSendAllowed() }
+
+        // Window B updates unrelated live preferences and saves a stale draft carrying old MCP fields.
+        windowB.receiveFormat = .hex
+        var staleDraft = windowB.settingsDraft()
+        staleDraft.appearance = .dark
+        staleDraft.mcpAllowSend = true
+        staleDraft.mcpAuthToken = "token-v1"
+        windowB.applySettings(staleDraft)
+
+        // Window A's revoked permission and rotated token must remain intact.
+        let persisted = store.load()
+        XCTAssertEqual(persisted.appearance, .dark)
+        XCTAssertFalse(persisted.mcpAllowSend)
+        XCTAssertEqual(persisted.mcpAuthToken, "token-v2")
+        XCTAssertFalse(controller.settings.allowSend)
+        XCTAssertEqual(controller.settings.authToken, "token-v2")
+        let allowSend = await controller.router.isSendAllowed()
+        XCTAssertFalse(allowSend)
+        _ = windowA
+    }
+
     private func eventually(_ condition: () async -> Bool) async {
         for _ in 0..<200 {
             if await condition() { return }

@@ -429,6 +429,19 @@ enum MCPServerStatus: Sendable, Equatable {
     case failed(String)
 }
 
+struct MCPSettings: Sendable, Codable, Equatable {
+    var isEnabled = false
+    var port = 47_321
+    var allowSend = false
+    var authToken = ""
+
+    mutating func normalize() {
+        if !(1_024...65_535).contains(port) {
+            port = 47_321
+        }
+    }
+}
+
 enum MCPTokenGenerator {
     static func generate() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
@@ -703,6 +716,25 @@ struct AppPreferences: Codable, Equatable {
         }
         if !(1_024...65_535).contains(mcpPort) {
             mcpPort = 47_321
+        }
+    }
+
+    var mcpSettings: MCPSettings {
+        get {
+            MCPSettings(
+                isEnabled: mcpEnabled,
+                port: mcpPort,
+                allowSend: mcpAllowSend,
+                authToken: mcpAuthToken
+            )
+        }
+        set {
+            var normalized = newValue
+            normalized.normalize()
+            mcpEnabled = normalized.isEnabled
+            mcpPort = normalized.port
+            mcpAllowSend = normalized.allowSend
+            mcpAuthToken = normalized.authToken
         }
     }
 }

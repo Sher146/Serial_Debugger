@@ -473,7 +473,7 @@ actor MCPProtocolRouter {
         let direction = parseDirection(arguments["direction"]?.stringValue)
         let includeTimestamps = arguments["include_timestamps"]?.boolValue ?? true
         let tailLines = min(1_000, max(1, arguments["tail_lines"]?.intValue ?? 100))
-        let maxChars = min(200_000, max(512, arguments["max_chars"]?.intValue ?? 24_000))
+        let maxChars = min(200_000, max(32, arguments["max_chars"]?.intValue ?? 24_000))
 
         var effectiveAfterSeq = arguments["after_seq"]?.uint64Value
         if let markerLabel = arguments["since_marker"]?.stringValue, !markerLabel.isEmpty {
@@ -505,25 +505,48 @@ actor MCPProtocolRouter {
             hexPresentation: session.displayContext.hexPresentation
         )
 
-        var truncated = false
+        var truncatedByTail = false
         if effectiveAfterSeq == nil && projected.count > tailLines {
             projected = Array(projected.suffix(tailLines))
-            truncated = true
+            truncatedByTail = true
+        }
+
+        // Group contiguous lines sharing the same sequence so max_chars never
+        // splits a multi-line record mid-sequence and skips its remaining lines
+        // on the next after_seq call.
+        var groups: [(sequence: UInt64, lines: [String], charCount: Int)] = []
+        for line in projected {
+            let text = MCPLineProjector.formatLine(line, includeTimestamp: includeTimestamps, formatter: timestampFormatter)
+            let cost = text.count + 1
+            if let last = groups.last, last.sequence == line.sequence {
+                groups[groups.count - 1].lines.append(text)
+                groups[groups.count - 1].charCount += cost
+            } else {
+                groups.append((sequence: line.sequence, lines: [text], charCount: cost))
+            }
         }
 
         var formattedLines: [String] = []
         var totalChars = 0
-        for line in projected {
-            let text = MCPLineProjector.formatLine(line, includeTimestamp: includeTimestamps, formatter: timestampFormatter)
-            if !formattedLines.isEmpty && totalChars + text.count + 1 > maxChars {
-                truncated = true
+        var lastReturnedSeq: UInt64?
+        var truncatedByChars = false
+        for group in groups {
+            if !formattedLines.isEmpty && totalChars + group.charCount > maxChars {
+                truncatedByChars = true
                 break
             }
-            formattedLines.append(text)
-            totalChars += text.count + 1
+            formattedLines.append(contentsOf: group.lines)
+            totalChars += group.charCount
+            lastReturnedSeq = group.sequence
         }
 
-        let nextSeq = projected.last?.sequence ?? latestSeq
+        let truncated = truncatedByTail || truncatedByChars
+        let nextSeq: UInt64
+        if truncatedByChars, let lastReturnedSeq {
+            nextSeq = lastReturnedSeq
+        } else {
+            nextSeq = latestSeq
+        }
         return toolResult(.object([
             "session_id": .string(session.id),
             "next_seq": .int(Int64(nextSeq)),

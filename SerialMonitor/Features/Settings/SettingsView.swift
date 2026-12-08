@@ -39,6 +39,8 @@ struct SettingsView: View {
     @State private var selection: SettingsSection? = .general
     @State private var draft: AppPreferences
     @State private var baseline: AppPreferences
+    @State private var mcpDraft: MCPSettings
+    @State private var mcpBaseline: MCPSettings
     @State private var confirmsReset = false
     @State private var copiedFeedback: String?
 
@@ -46,8 +48,11 @@ struct SettingsView: View {
         _model = ObservedObject(wrappedValue: model)
         self.mcpController = mcpController
         let preferences = model.settingsDraft()
+        let mcpSettings = mcpController?.settings ?? preferences.mcpSettings
         _draft = State(initialValue: preferences)
         _baseline = State(initialValue: preferences)
+        _mcpDraft = State(initialValue: mcpSettings)
+        _mcpBaseline = State(initialValue: mcpSettings)
     }
 
     var body: some View {
@@ -113,7 +118,10 @@ struct SettingsView: View {
         .accessibilityIdentifier("settings.window")
         .alert("恢复默认设置？", isPresented: $confirmsReset) {
             Button("取消", role: .cancel) {}
-            Button("恢复默认") { draft = AppPreferences() }
+            Button("恢复默认") {
+                draft = AppPreferences()
+                mcpDraft = MCPSettings()
+            }
         } message: {
             Text("默认值会先写入草稿；点击“保存”后才会还原设置和日志目录权限。预设、日志文件与当前记录不会删除。")
         }
@@ -125,17 +133,21 @@ struct SettingsView: View {
             Button("取消") { dismiss() }
                 .accessibilityIdentifier("settings.cancel")
             Button("保存") {
-                var prepared = draft
-                if prepared.mcpEnabled && prepared.mcpAuthToken.isEmpty {
-                    prepared.mcpAuthToken = MCPTokenGenerator.generate()
+                if draft != baseline {
+                    model.applySettings(draft)
                 }
-                model.applySettings(prepared)
-                mcpController?.apply(preferences: model.settingsDraft())
+                if mcpDraft != mcpBaseline {
+                    var preparedMCP = mcpDraft
+                    if preparedMCP.isEnabled && preparedMCP.authToken.isEmpty {
+                        preparedMCP.authToken = MCPTokenGenerator.generate()
+                    }
+                    mcpController?.applySettings(preparedMCP)
+                }
                 dismiss()
             }
             .buttonStyle(.borderedProminent)
             .keyboardShortcut(.defaultAction)
-            .disabled(draft == baseline)
+            .disabled(draft == baseline && mcpDraft == mcpBaseline)
             .accessibilityIdentifier("settings.save")
         }
         .padding(.horizontal, 20)
@@ -338,11 +350,11 @@ struct SettingsView: View {
         Group {
             Section("本地 MCP 服务") {
                 Toggle("启用本地 MCP Server", isOn: Binding(
-                    get: { draft.mcpEnabled },
+                    get: { mcpDraft.isEnabled },
                     set: { enabled in
-                        draft.mcpEnabled = enabled
-                        if enabled && draft.mcpAuthToken.isEmpty {
-                            draft.mcpAuthToken = MCPTokenGenerator.generate()
+                        mcpDraft.isEnabled = enabled
+                        if enabled && mcpDraft.authToken.isEmpty {
+                            mcpDraft.authToken = MCPTokenGenerator.generate()
                         }
                     }
                 ))
@@ -357,7 +369,7 @@ struct SettingsView: View {
                         .monospaced()
                         .foregroundStyle(.secondary)
                 }
-                TextField("端口", value: $draft.mcpPort, format: .number.grouping(.never))
+                TextField("端口", value: $mcpDraft.port, format: .number.grouping(.never))
                     .monospacedDigit()
                     .accessibilityIdentifier("settings.mcp.port")
                 Text("仅监听本机回环地址 127.0.0.1，改动在点击“保存”后生效。")
@@ -366,27 +378,27 @@ struct SettingsView: View {
             }
 
             Section("权限与安全") {
-                Toggle("允许 AI 向串口发送数据", isOn: $draft.mcpAllowSend)
+                Toggle("允许 AI 向串口发送数据", isOn: $mcpDraft.allowSend)
                     .accessibilityIdentifier("settings.mcp.allow-send")
                 Text("默认只读（读取、搜索、等待输出与插入标记）。开启后 AI 可调用 send_data 发送指令，所有发送记录均会在控制台标注 [AI] 并写入日志。")
                     .appFont(.callout)
                     .foregroundStyle(.secondary)
 
                 LabeledContent("访问令牌") {
-                    Text(maskedToken(draft.mcpAuthToken))
+                    Text(maskedToken(mcpDraft.authToken))
                         .monospaced()
                         .foregroundStyle(.secondary)
                         .accessibilityIdentifier("settings.mcp.token")
                 }
                 HStack {
                     Button("复制令牌") {
-                        copyToPasteboard(draft.mcpAuthToken, label: "已复制令牌")
+                        copyToPasteboard(mcpDraft.authToken, label: "已复制令牌")
                     }
-                    .disabled(draft.mcpAuthToken.isEmpty)
+                    .disabled(mcpDraft.authToken.isEmpty)
                     .accessibilityIdentifier("settings.mcp.copy-token")
 
                     Button("重新生成") {
-                        draft.mcpAuthToken = MCPTokenGenerator.generate()
+                        mcpDraft.authToken = MCPTokenGenerator.generate()
                     }
                     .accessibilityIdentifier("settings.mcp.regenerate-token")
                 }
@@ -394,17 +406,17 @@ struct SettingsView: View {
 
             Section("客户端配置") {
                 LabeledContent("接口地址") {
-                    Text(verbatim: "http://127.0.0.1:\(draft.mcpPort)/mcp")
+                    Text(verbatim: "http://127.0.0.1:\(mcpDraft.port)/mcp")
                         .monospaced()
                         .foregroundStyle(.secondary)
                         .textSelection(.enabled)
                 }
                 HStack {
                     Button("复制 MCP 配置 JSON") {
-                        let snippet = MCPClientConfigFormatter.jsonSnippet(port: draft.mcpPort, token: draft.mcpAuthToken)
+                        let snippet = MCPClientConfigFormatter.jsonSnippet(port: mcpDraft.port, token: mcpDraft.authToken)
                         copyToPasteboard(snippet, label: "已复制配置 JSON")
                     }
-                    .disabled(draft.mcpAuthToken.isEmpty)
+                    .disabled(mcpDraft.authToken.isEmpty)
                     .accessibilityIdentifier("settings.mcp.copy-config")
 
                     if let copiedFeedback {
@@ -441,8 +453,11 @@ struct SettingsView: View {
 
     private func reloadDraft() {
         let preferences = model.settingsDraft()
+        let mcpSettings = mcpController?.settings ?? preferences.mcpSettings
         draft = preferences
         baseline = preferences
+        mcpDraft = mcpSettings
+        mcpBaseline = mcpSettings
     }
 }
 

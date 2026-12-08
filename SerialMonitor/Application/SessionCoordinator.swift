@@ -345,11 +345,22 @@ actor SessionCoordinator: SessionClient {
     }
 
     private func completeSend(_ recordID: UUID, result: SendResult) async {
-        guard let record = await recordStore.updateSendResult(recordID: recordID, result: result) else { return }
-        await logService.append(record)
-        await queueRecordEvent(record)
-        sendContinuations.removeValue(forKey: recordID)?.resume(returning: result)
+        let continuation = sendContinuations.removeValue(forKey: recordID)
+        if let record = await recordStore.updateSendResult(recordID: recordID, result: result) {
+            await logService.append(record)
+            await queueRecordEvent(record)
+        }
+        continuation?.resume(returning: result)
         scheduleStatusFlush()
+    }
+
+    private func resumePendingSendContinuations(with result: SendResult) {
+        guard !sendContinuations.isEmpty else { return }
+        let pending = Array(sendContinuations.values)
+        sendContinuations.removeAll()
+        for continuation in pending {
+            continuation.resume(returning: result)
+        }
     }
 
     private func appendRecord(_ record: CommunicationRecord) async {
@@ -412,6 +423,7 @@ actor SessionCoordinator: SessionClient {
         for queued in cancelled {
             await completeSend(queued.recordID, result: .failed(error))
         }
+        resumePendingSendContinuations(with: .failed(error))
         await flushPendingRecordEvents()
         await logService.stop()
         await logService.flushAndClose()
@@ -438,6 +450,7 @@ actor SessionCoordinator: SessionClient {
         for queued in cancelled {
             await completeSend(queued.recordID, result: .failed(.cancelled))
         }
+        resumePendingSendContinuations(with: .failed(.cancelled))
         await flushPendingRecordEvents()
         if wasActive || publishDisconnected {
             await logService.stop()
