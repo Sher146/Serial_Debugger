@@ -35,9 +35,16 @@ struct LogConfiguration: Sendable, Equatable {
 protocol LogServicing: Sendable {
     func start(configuration: LogConfiguration) async
     func append(_ record: CommunicationRecord) async
+    func appendMarker(_ marker: RecordMarker) async
     func stop() async
     func flushAndClose() async
     func currentStatus() async -> LogStatus
+    func currentFileInfo() async -> LogFileInfo?
+}
+
+extension LogServicing {
+    func appendMarker(_ marker: RecordMarker) async {}
+    func currentFileInfo() async -> LogFileInfo? { nil }
 }
 
 actor NullLogService: LogServicing {
@@ -60,6 +67,8 @@ actor FileLogService: LogServicing {
     private var currentFileBytes = 0
     private var pendingTextBytes: [UInt8] = []
     private var pendingTextTimestamp = Date.distantPast
+    private var lastFileURL: URL?
+    private var lastFileFormat: LogFileFormat?
     private let textTimestampFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -116,6 +125,32 @@ actor FileLogService: LogServicing {
         }
     }
 
+    func appendMarker(_ marker: RecordMarker) async {
+        guard handle != nil, let configuration else { return }
+        do {
+            switch configuration.fileFormat {
+            case .ndjson:
+                let entry = NDJSONMarkerEntry(timestamp: marker.timestamp, sequence: marker.sequence, label: marker.label)
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(entry) + Data([0x0A])
+                try writeData(data)
+            case .txt:
+                try flushPendingTextLine(configuration: configuration)
+                let line = "\(textTimestampFormatter.string(from: marker.timestamp)) [MARKER] \(marker.label)\n"
+                try writeData(Data(line.utf8))
+            }
+        } catch {
+            if let activeHandle = self.handle {
+                try? activeHandle.close()
+            }
+            self.handle = nil
+            pendingTextBytes.removeAll(keepingCapacity: true)
+            pendingTextTimestamp = .distantPast
+            status = .failed(error.localizedDescription)
+        }
+    }
+
     func stop() async {
         await flushAndClose()
         if case .recording = status { status = .inactive }
@@ -135,6 +170,13 @@ actor FileLogService: LogServicing {
     }
 
     func currentStatus() async -> LogStatus { status }
+
+    func currentFileInfo() async -> LogFileInfo? {
+        guard let lastFileURL, let lastFileFormat else { return nil }
+        let isRecording: Bool
+        if case .recording = status { isRecording = true } else { isRecording = false }
+        return LogFileInfo(path: lastFileURL.path, format: lastFileFormat, isRecording: isRecording)
+    }
 
     private func writeData(_ data: Data) throws {
         if let limit = configuration?.rotationMaximumBytes,
@@ -191,7 +233,8 @@ actor FileLogService: LogServicing {
         if case .failed(let error)? = record.sendResult {
             text += " [发送失败: \(error.localizedDescription)]"
         }
-        try writeTextLine(timestamp: record.timestamp, direction: .transmitted, text: text)
+        let tag = record.source == .mcp ? "TX][AI" : "TX"
+        try writeTextLine(timestamp: record.timestamp, tag: tag, text: text)
     }
 
     private func flushPendingTextLine(configuration: LogConfiguration) throws {
@@ -205,7 +248,11 @@ actor FileLogService: LogServicing {
     }
 
     private func writeTextLine(timestamp: Date, direction: RecordDirection, text: String) throws {
-        let line = "\(textTimestampFormatter.string(from: timestamp)) [\(direction.rawValue)] \(text)\n"
+        try writeTextLine(timestamp: timestamp, tag: direction.rawValue, text: text)
+    }
+
+    private func writeTextLine(timestamp: Date, tag: String, text: String) throws {
+        let line = "\(textTimestampFormatter.string(from: timestamp)) [\(tag)] \(text)\n"
         try writeData(Data(line.utf8))
     }
 
@@ -223,8 +270,17 @@ actor FileLogService: LogServicing {
         let url = configuration.directory.appendingPathComponent("\(fileStem)\(suffix).\(configuration.fileFormat.fileExtension)")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try FileHandle(forWritingTo: url)
+        lastFileURL = url
+        lastFileFormat = configuration.fileFormat
         currentFileBytes = 0
     }
+}
+
+private struct NDJSONMarkerEntry: Encodable {
+    let timestamp: Date
+    let direction = "MARKER"
+    let sequence: UInt64
+    let label: String
 }
 
 private struct NDJSONLogEntry: Encodable {

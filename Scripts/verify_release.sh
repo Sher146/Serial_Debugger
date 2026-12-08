@@ -31,7 +31,8 @@ for key in \
   "com.apple.security.app-sandbox" \
   "com.apple.security.device.serial" \
   "com.apple.security.files.user-selected.read-write" \
-  "com.apple.security.files.bookmarks.app-scope"; do
+  "com.apple.security.files.bookmarks.app-scope" \
+  "com.apple.security.network.server"; do
   if grep -q "$key" <<<"$entitlements"; then
     ok "$key 已声明"
   else

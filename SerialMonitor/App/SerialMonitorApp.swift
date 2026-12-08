@@ -5,20 +5,26 @@ import SerialCore
 struct SerialMonitorApp: App {
     private let environment: SessionEnvironment
     @StateObject private var windows = SessionWindowRegistry()
+    @StateObject private var mcpController: MCPBridgeController
 
     init() {
-        environment = SessionEnvironment.bootstrap(arguments: ProcessInfo.processInfo.arguments)
+        let env = SessionEnvironment.bootstrap(arguments: ProcessInfo.processInfo.arguments)
+        environment = env
+        _mcpController = StateObject(wrappedValue: MCPBridgeController(
+            preferencesStore: env.preferencesStore,
+            isUITesting: env.scenario != nil
+        ))
     }
 
     var body: some Scene {
         WindowGroup(L10n.appName) {
-            SessionWindowView(environment: environment, registry: windows)
+            SessionWindowView(environment: environment, registry: windows, mcpController: mcpController)
         }
         .defaultSize(width: 1_280, height: 760)
         .commands { SessionCommands() }
 
         Settings {
-            SettingsHost(registry: windows)
+            SettingsHost(registry: windows, mcpController: mcpController)
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 760, height: 560)

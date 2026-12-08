@@ -1,5 +1,6 @@
 import Foundation
 import CoreFoundation
+import Security
 import SerialCore
 
 enum RecordDirection: String, Sendable, Codable, Equatable {
@@ -86,6 +87,7 @@ enum SendSource: String, Sendable, Codable, Equatable {
     case manual
     case autoSend
     case preset
+    case mcp
 }
 
 enum LineEnding: String, Sendable, Codable, Equatable, CaseIterable {
@@ -395,13 +397,80 @@ struct RecordStatistics: Sendable, Equatable {
     let lastTruncatedAt: Date?
 }
 
+struct RecordMarker: Sendable, Equatable, Codable, Identifiable {
+    let id: UUID
+    let sequence: UInt64
+    let timestamp: Date
+    let label: String
+
+    init(id: UUID = UUID(), sequence: UInt64, timestamp: Date = Date(), label: String) {
+        self.id = id
+        self.sequence = sequence
+        self.timestamp = timestamp
+        self.label = label
+    }
+}
+
+struct IndexedCommunicationRecord: Sendable, Equatable {
+    let sequence: UInt64
+    let record: CommunicationRecord
+}
+
+struct LogFileInfo: Sendable, Equatable {
+    let path: String
+    let format: LogFileFormat
+    let isRecording: Bool
+}
+
+enum MCPServerStatus: Sendable, Equatable {
+    case stopped
+    case starting(port: Int)
+    case running(port: Int)
+    case failed(String)
+}
+
+enum MCPTokenGenerator {
+    static func generate() -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        if SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes) == errSecSuccess {
+            return bytes.map { String(format: "%02x", $0) }.joined()
+        }
+        return (UUID().uuidString + UUID().uuidString)
+            .replacingOccurrences(of: "-", with: "")
+            .lowercased()
+    }
+}
+
+enum MCPClientConfigFormatter {
+    static func jsonSnippet(port: Int, token: String) -> String {
+        let escapedToken = token
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return """
+        {
+          "mcpServers": {
+            "serial-monitor": {
+              "url": "http://127.0.0.1:\(port)/mcp",
+              "headers": {
+                "Authorization": "Bearer \(escapedToken)"
+              }
+            }
+          }
+        }
+        """
+    }
+}
+
 actor RecordStore {
     static let defaultMaximumRecords = 50_000
     static let defaultMaximumBytes = 16 * 1_024 * 1_024
+    private static let maximumMarkers = 500
 
     private var maximumRecords: Int
     private var maximumBytes: Int
-    private var records: [CommunicationRecord] = []
+    private var entries: [IndexedCommunicationRecord] = []
+    private var markers: [RecordMarker] = []
+    private var nextSequence: UInt64 = 1
     private var storedByteCount = 0
     private var receivedByteCount = 0
     private var transmittedByteCount = 0
@@ -413,26 +482,89 @@ actor RecordStore {
         self.maximumBytes = max(1, maximumBytes)
     }
 
-    func append(_ record: CommunicationRecord) {
-        records.append(record)
+    @discardableResult
+    func append(_ record: CommunicationRecord) -> UInt64 {
+        let sequence = nextSequence
+        nextSequence &+= 1
+        entries.append(IndexedCommunicationRecord(sequence: sequence, record: record))
         storedByteCount += record.rawBytes.count
         switch record.direction {
         case .received: receivedByteCount += record.rawBytes.count
         case .transmitted: transmittedByteCount += record.rawBytes.count
         }
         trimIfNeeded()
+        return sequence
     }
 
     func updateSendResult(recordID: UUID, result: SendResult) -> CommunicationRecord? {
-        guard let index = records.firstIndex(where: { $0.id == recordID }) else { return nil }
-        records[index].sendResult = result
-        return records[index]
+        guard let index = entries.firstIndex(where: { $0.record.id == recordID }) else { return nil }
+        var updated = entries[index].record
+        updated.sendResult = result
+        entries[index] = IndexedCommunicationRecord(sequence: entries[index].sequence, record: updated)
+        return updated
     }
 
-    func allRecords() -> [CommunicationRecord] { records }
+    func allRecords() -> [CommunicationRecord] {
+        entries.map(\.record)
+    }
+
+    func indexedRecords(afterSequence: UInt64? = nil) -> [IndexedCommunicationRecord] {
+        guard let afterSequence else { return entries }
+        var low = 0
+        var high = entries.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if entries[mid].sequence <= afterSequence {
+                low = mid + 1
+            } else {
+                high = mid
+            }
+        }
+        guard low < entries.count else { return [] }
+        return Array(entries[low...])
+    }
+
+    func latestSequence() -> UInt64 {
+        nextSequence > 0 ? nextSequence - 1 : 0
+    }
+
+    func oldestSequence() -> UInt64? {
+        entries.first?.sequence
+    }
+
+    @discardableResult
+    func addMarker(label: String, timestamp: Date = Date()) -> RecordMarker {
+        let sequence = nextSequence
+        nextSequence &+= 1
+        let normalized = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        let marker = RecordMarker(
+            sequence: sequence,
+            timestamp: timestamp,
+            label: normalized.isEmpty ? "Marker" : String(normalized.prefix(120))
+        )
+        markers.append(marker)
+        if markers.count > Self.maximumMarkers {
+            markers.removeFirst(markers.count - Self.maximumMarkers)
+        }
+        return marker
+    }
+
+    func allMarkers() -> [RecordMarker] {
+        markers
+    }
+
+    func latestMarker(matching label: String) -> RecordMarker? {
+        let query = label.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return markers.last }
+        if let exact = markers.last(where: { $0.label.localizedCaseInsensitiveCompare(query) == .orderedSame }) {
+            return exact
+        }
+        return markers.last(where: { $0.label.localizedCaseInsensitiveContains(query) })
+    }
 
     func clear() {
-        records.removeAll(keepingCapacity: true)
+        entries.removeAll(keepingCapacity: true)
+        markers.removeAll(keepingCapacity: true)
         storedByteCount = 0
         receivedByteCount = 0
         transmittedByteCount = 0
@@ -446,7 +578,7 @@ actor RecordStore {
 
     func statistics() -> RecordStatistics {
         RecordStatistics(
-            recordCount: records.count,
+            recordCount: entries.count,
             storedByteCount: storedByteCount,
             receivedByteCount: receivedByteCount,
             transmittedByteCount: transmittedByteCount,
@@ -457,9 +589,9 @@ actor RecordStore {
 
     private func trimIfNeeded() {
         var removed = false
-        while records.count > maximumRecords || storedByteCount > maximumBytes {
-            let removedRecord = records.removeFirst()
-            storedByteCount -= removedRecord.rawBytes.count
+        while entries.count > maximumRecords || storedByteCount > maximumBytes {
+            let removedEntry = entries.removeFirst()
+            storedByteCount -= removedEntry.record.rawBytes.count
             removed = true
         }
         if removed {
@@ -508,6 +640,10 @@ struct AppPreferences: Codable, Equatable {
     var sendDraft = ""
     var autoIntervalMilliseconds = 1_000
     var autoRepetitionCountText = ""
+    var mcpEnabled = false
+    var mcpPort = 47_321
+    var mcpAllowSend = false
+    var mcpAuthToken = ""
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, defaultConfiguration, receiveFormat, sendFormat, lineEnding
@@ -515,6 +651,7 @@ struct AppPreferences: Codable, Equatable {
         case appearance, fontScale, consoleLineSpacing, textEncoding, hexPresentation
         case maximumRecords, maximumBytes, autoStartLogging, logRotationMaximumBytes
         case restoresLastConfiguration, restoresSendDraft, sendDraft, autoIntervalMilliseconds, autoRepetitionCountText
+        case mcpEnabled, mcpPort, mcpAllowSend, mcpAuthToken
     }
 
     init() {}
@@ -550,6 +687,10 @@ struct AppPreferences: Codable, Equatable {
         sendDraft = decoded(String.self, .sendDraft, default: "")
         autoIntervalMilliseconds = decoded(Int.self, .autoIntervalMilliseconds, default: 1_000)
         autoRepetitionCountText = decoded(String.self, .autoRepetitionCountText, default: "")
+        mcpEnabled = decoded(Bool.self, .mcpEnabled, default: false)
+        mcpPort = decoded(Int.self, .mcpPort, default: 47_321)
+        mcpAllowSend = decoded(Bool.self, .mcpAllowSend, default: false)
+        mcpAuthToken = decoded(String.self, .mcpAuthToken, default: "")
         normalize()
     }
 
@@ -559,6 +700,9 @@ struct AppPreferences: Codable, Equatable {
         maximumBytes = [4, 16, 64, 128].map { $0 * 1_024 * 1_024 }.min(by: { abs($0 - maximumBytes) < abs($1 - maximumBytes) }) ?? RecordStore.defaultMaximumBytes
         if let limit = logRotationMaximumBytes, ![5, 20, 100].map({ $0 * 1_024 * 1_024 }).contains(limit) {
             logRotationMaximumBytes = nil
+        }
+        if !(1_024...65_535).contains(mcpPort) {
+            mcpPort = 47_321
         }
     }
 }

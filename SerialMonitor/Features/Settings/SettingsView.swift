@@ -1,8 +1,9 @@
+import AppKit
 import SwiftUI
 import SerialCore
 
 private enum SettingsSection: String, CaseIterable, Identifiable {
-    case general, display, format, retention, logging, session
+    case general, display, format, retention, logging, session, mcp
 
     var id: Self { self }
 
@@ -14,6 +15,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .retention: "数据保留"
         case .logging: "日志"
         case .session: "会话与预设"
+        case .mcp: "AI 协作 (MCP)"
         }
     }
 
@@ -25,20 +27,24 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .retention: "internaldrive"
         case .logging: "doc.text"
         case .session: "cable.connector"
+        case .mcp: "sparkles"
         }
     }
 }
 
 struct SettingsView: View {
     @ObservedObject private var model: SessionViewModel
+    private let mcpController: MCPBridgeController?
     @Environment(\.dismiss) private var dismiss
     @State private var selection: SettingsSection? = .general
     @State private var draft: AppPreferences
     @State private var baseline: AppPreferences
     @State private var confirmsReset = false
+    @State private var copiedFeedback: String?
 
-    init(model: SessionViewModel) {
+    init(model: SessionViewModel, mcpController: MCPBridgeController? = nil) {
         _model = ObservedObject(wrappedValue: model)
+        self.mcpController = mcpController
         let preferences = model.settingsDraft()
         _draft = State(initialValue: preferences)
         _baseline = State(initialValue: preferences)
@@ -83,6 +89,7 @@ struct SettingsView: View {
                     case .retention: retention
                     case .logging: logging
                     case .session: session
+                    case .mcp: mcp
                     }
                 }
                 .formStyle(.grouped)
@@ -118,7 +125,12 @@ struct SettingsView: View {
             Button("取消") { dismiss() }
                 .accessibilityIdentifier("settings.cancel")
             Button("保存") {
-                model.applySettings(draft)
+                var prepared = draft
+                if prepared.mcpEnabled && prepared.mcpAuthToken.isEmpty {
+                    prepared.mcpAuthToken = MCPTokenGenerator.generate()
+                }
+                model.applySettings(prepared)
+                mcpController?.apply(preferences: model.settingsDraft())
                 dismiss()
             }
             .buttonStyle(.borderedProminent)
@@ -322,9 +334,144 @@ struct SettingsView: View {
         }
     }
 
+    private var mcp: some View {
+        Group {
+            Section("本地 MCP 服务") {
+                Toggle("启用本地 MCP Server", isOn: Binding(
+                    get: { draft.mcpEnabled },
+                    set: { enabled in
+                        draft.mcpEnabled = enabled
+                        if enabled && draft.mcpAuthToken.isEmpty {
+                            draft.mcpAuthToken = MCPTokenGenerator.generate()
+                        }
+                    }
+                ))
+                .accessibilityIdentifier("settings.mcp.enabled")
+
+                if let mcpController {
+                    MCPServerStatusRow(controller: mcpController)
+                }
+
+                LabeledContent("监听地址") {
+                    Text(verbatim: "127.0.0.1")
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                }
+                TextField("端口", value: $draft.mcpPort, format: .number.grouping(.never))
+                    .monospacedDigit()
+                    .accessibilityIdentifier("settings.mcp.port")
+                Text("仅监听本机回环地址 127.0.0.1，改动在点击“保存”后生效。")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+            }
+
+            Section("权限与安全") {
+                Toggle("允许 AI 向串口发送数据", isOn: $draft.mcpAllowSend)
+                    .accessibilityIdentifier("settings.mcp.allow-send")
+                Text("默认只读（读取、搜索、等待输出与插入标记）。开启后 AI 可调用 send_data 发送指令，所有发送记录均会在控制台标注 [AI] 并写入日志。")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+
+                LabeledContent("访问令牌") {
+                    Text(maskedToken(draft.mcpAuthToken))
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("settings.mcp.token")
+                }
+                HStack {
+                    Button("复制令牌") {
+                        copyToPasteboard(draft.mcpAuthToken, label: "已复制令牌")
+                    }
+                    .disabled(draft.mcpAuthToken.isEmpty)
+                    .accessibilityIdentifier("settings.mcp.copy-token")
+
+                    Button("重新生成") {
+                        draft.mcpAuthToken = MCPTokenGenerator.generate()
+                    }
+                    .accessibilityIdentifier("settings.mcp.regenerate-token")
+                }
+            }
+
+            Section("客户端配置") {
+                LabeledContent("接口地址") {
+                    Text(verbatim: "http://127.0.0.1:\(draft.mcpPort)/mcp")
+                        .monospaced()
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+                HStack {
+                    Button("复制 MCP 配置 JSON") {
+                        let snippet = MCPClientConfigFormatter.jsonSnippet(port: draft.mcpPort, token: draft.mcpAuthToken)
+                        copyToPasteboard(snippet, label: "已复制配置 JSON")
+                    }
+                    .disabled(draft.mcpAuthToken.isEmpty)
+                    .accessibilityIdentifier("settings.mcp.copy-config")
+
+                    if let copiedFeedback {
+                        Text(copiedFeedback)
+                            .appFont(.callout)
+                            .foregroundStyle(Color.sessionConnected)
+                    }
+                }
+                Text("适用于支持 Streamable HTTP 的 AI 客户端（如 Antigravity、Claude Code、Cursor）。修改令牌或端口后请先点击“保存”再更新客户端配置。")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func maskedToken(_ token: String) -> String {
+        guard !token.isEmpty else { return "尚未生成（启用时自动生成）" }
+        guard token.count > 8 else { return String(repeating: "•", count: token.count) }
+        return "••••••••" + token.suffix(6)
+    }
+
+    private func copyToPasteboard(_ text: String, label: String) {
+        let pasteboard = NSPasteboard.general
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        copiedFeedback = label
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2))
+            if copiedFeedback == label {
+                copiedFeedback = nil
+            }
+        }
+    }
+
     private func reloadDraft() {
         let preferences = model.settingsDraft()
         draft = preferences
         baseline = preferences
+    }
+}
+
+private struct MCPServerStatusRow: View {
+    @ObservedObject var controller: MCPBridgeController
+
+    var body: some View {
+        LabeledContent("服务状态") {
+            Text(statusText)
+                .foregroundStyle(statusColor)
+                .accessibilityIdentifier("settings.mcp.status")
+        }
+    }
+
+    private var statusText: String {
+        switch controller.status {
+        case .stopped: "未运行"
+        case .starting(let port): "正在启动 (127.0.0.1:\(port))…"
+        case .running(let port): "运行中 (127.0.0.1:\(port))"
+        case .failed(let message): message
+        }
+    }
+
+    private var statusColor: Color {
+        switch controller.status {
+        case .stopped: .secondary
+        case .starting: .sessionAttention
+        case .running: .sessionConnected
+        case .failed: .sessionError
+        }
     }
 }

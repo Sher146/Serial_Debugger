@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 import SerialCore
 
@@ -39,18 +40,22 @@ struct SessionEnvironment {
     }
 
     func makeViewModel() -> SessionViewModel {
-        SessionViewModel(client: makeClient(), preferencesStore: preferencesStore, presetStore: presetStore)
+        makeSession().model
     }
 
-    private func makeClient() -> any SessionClient {
+    func makeSession() -> (model: SessionViewModel, mcpBackend: (any MCPSessionBackend)?) {
         if let scenario {
-            return SessionScenarioClient(scenario: scenario)
+            let client = SessionScenarioClient(scenario: scenario)
+            let model = SessionViewModel(client: client, preferencesStore: preferencesStore, presetStore: presetStore)
+            return (model, nil)
         }
-        return SessionCoordinator(
+        let coordinator = SessionCoordinator(
             serialPort: POSIXSerialPortAdapter(),
             logService: FileLogService(),
             portLeases: .shared
         )
+        let model = SessionViewModel(client: coordinator, preferencesStore: preferencesStore, presetStore: presetStore)
+        return (model, coordinator)
     }
 }
 
@@ -82,27 +87,154 @@ final class SessionWindowRegistry: ObservableObject {
     }
 }
 
+/// 管理应用级本地 MCP Server 与跨窗口会话目录；不替代各窗口独立会话，
+/// 仅在用户显式启用时监听 127.0.0.1，并把每个打开的窗口暴露为独立 session_id。
+@MainActor
+final class MCPBridgeController: ObservableObject {
+    @Published private(set) var status: MCPServerStatus = .stopped
+
+    let catalog = MCPSessionCatalog()
+    let router: MCPProtocolRouter
+    let server: LocalMCPHTTPServer
+
+    private var nextWindowNumber = 1
+    private var windowIDs: [ObjectIdentifier: String] = [:]
+    private var observers: [ObjectIdentifier: AnyCancellable] = [:]
+    private var appliedEnabled = false
+    private var appliedPort = 0
+    private var appliedToken = ""
+
+    init(preferencesStore: PreferencesStore? = nil, isUITesting: Bool = false) {
+        let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.8"
+        let router = MCPProtocolRouter(catalog: catalog, allowSend: false, serverVersion: version)
+        self.router = router
+        self.server = LocalMCPHTTPServer(router: router)
+        Task { [weak self, server] in
+            await server.setStatusHandler { [weak self] newStatus in
+                Task { @MainActor [weak self] in
+                    self?.status = newStatus
+                }
+            }
+        }
+        if !isUITesting, let preferencesStore {
+            let preferences = preferencesStore.load()
+            if preferences.mcpEnabled {
+                apply(preferences: preferences)
+            }
+        }
+    }
+
+    func register(model: SessionViewModel, backend: (any MCPSessionBackend)?) {
+        guard let backend else { return }
+        let key = ObjectIdentifier(model)
+        let sessionID: String
+        if let existing = windowIDs[key] {
+            sessionID = existing
+        } else {
+            sessionID = "win-\(nextWindowNumber)"
+            nextWindowNumber += 1
+            windowIDs[key] = sessionID
+        }
+        let context = model.mcpDisplayContext()
+        Task { [catalog] in
+            await catalog.register(id: sessionID, backend: backend, displayContext: context)
+        }
+        observers[key] = model.objectWillChange
+            .debounce(for: .milliseconds(80), scheduler: RunLoop.main)
+            .sink { [weak self, weak model] _ in
+                guard let self, let model else { return }
+                let updated = model.mcpDisplayContext()
+                Task { [catalog = self.catalog] in
+                    await catalog.updateDisplayContext(id: sessionID, updated)
+                }
+            }
+    }
+
+    func activate(_ model: SessionViewModel) {
+        guard let sessionID = windowIDs[ObjectIdentifier(model)] else { return }
+        Task { [catalog] in
+            await catalog.activate(id: sessionID)
+        }
+    }
+
+    func unregister(_ model: SessionViewModel) {
+        let key = ObjectIdentifier(model)
+        observers.removeValue(forKey: key)?.cancel()
+        guard let sessionID = windowIDs.removeValue(forKey: key) else { return }
+        Task { [catalog] in
+            await catalog.unregister(id: sessionID)
+        }
+    }
+
+    func apply(preferences: AppPreferences) {
+        Task { [router] in
+            await router.setAllowSend(preferences.mcpAllowSend)
+        }
+        guard preferences.mcpEnabled else {
+            if appliedEnabled {
+                appliedEnabled = false
+                appliedPort = 0
+                appliedToken = ""
+                Task { [server] in
+                    await server.stop()
+                }
+            }
+            return
+        }
+
+        let token = preferences.mcpAuthToken.isEmpty ? MCPTokenGenerator.generate() : preferences.mcpAuthToken
+        let port = preferences.mcpPort
+        if !appliedEnabled || appliedPort != port {
+            appliedEnabled = true
+            appliedPort = port
+            appliedToken = token
+            Task { [server] in
+                await server.start(port: port, authToken: token)
+            }
+        } else if appliedToken != token {
+            appliedToken = token
+            Task { [server] in
+                await server.updateAuthToken(token)
+            }
+        }
+    }
+}
+
 /// 一个窗口 = 一个独立会话。窗口关闭只结束自己的串口、日志与循环发送。
 @MainActor
 struct SessionWindowView: View {
     let environment: SessionEnvironment
     @ObservedObject var registry: SessionWindowRegistry
+    @ObservedObject var mcpController: MCPBridgeController
     @StateObject private var model: SessionViewModel
+    private let mcpBackend: (any MCPSessionBackend)?
 
-    init(environment: SessionEnvironment, registry: SessionWindowRegistry) {
+    init(environment: SessionEnvironment, registry: SessionWindowRegistry, mcpController: MCPBridgeController) {
         self.environment = environment
         self.registry = registry
-        _model = StateObject(wrappedValue: environment.makeViewModel())
+        self.mcpController = mcpController
+        let session = environment.makeSession()
+        _model = StateObject(wrappedValue: session.model)
+        self.mcpBackend = session.mcpBackend
     }
 
     var body: some View {
-        SessionView(model: model)
+        SessionView(model: model, mcpStatus: mcpController.status)
             .sessionPreferredColorScheme(model.appearance)
             .environment(\.appFontScale, model.fontScale)
             .focusedSceneObject(model)
-            .background(SessionWindowActivityBridge { registry.activate(model) })
-            .onAppear { registry.register(model) }
-            .onDisappear { registry.unregister(model) }
+            .background(SessionWindowActivityBridge {
+                registry.activate(model)
+                mcpController.activate(model)
+            })
+            .onAppear {
+                registry.register(model)
+                mcpController.register(model: model, backend: mcpBackend)
+            }
+            .onDisappear {
+                registry.unregister(model)
+                mcpController.unregister(model)
+            }
     }
 }
 
@@ -110,10 +242,11 @@ struct SessionWindowView: View {
 /// `SessionViewModel` 属性，改动即时生效在被选中的窗口上。
 struct SettingsHost: View {
     @ObservedObject var registry: SessionWindowRegistry
+    @ObservedObject var mcpController: MCPBridgeController
 
     var body: some View {
         if let model = registry.activeModel {
-            SettingsView(model: model)
+            SettingsView(model: model, mcpController: mcpController)
                 .id(ObjectIdentifier(model))
         } else {
             ContentUnavailableView(

@@ -228,6 +228,44 @@ actor SessionCoordinator: SessionClient {
 
     func currentAutoSendStatus() -> AutoSendStatus { autoSendStatus }
 
+    func indexedRecords(afterSequence: UInt64? = nil) async -> [IndexedCommunicationRecord] {
+        await recordStore.indexedRecords(afterSequence: afterSequence)
+    }
+
+    func latestSequence() async -> UInt64 {
+        await recordStore.latestSequence()
+    }
+
+    func oldestSequence() async -> UInt64? {
+        await recordStore.oldestSequence()
+    }
+
+    func addMarker(label: String) async -> RecordMarker {
+        let marker = await recordStore.addMarker(label: label)
+        await logService.appendMarker(marker)
+        return marker
+    }
+
+    func latestMarker(matching label: String) async -> RecordMarker? {
+        await recordStore.latestMarker(matching: label)
+    }
+
+    func allMarkers() async -> [RecordMarker] {
+        await recordStore.allMarkers()
+    }
+
+    func currentLogFileInfo() async -> LogFileInfo? {
+        await logService.currentFileInfo()
+    }
+
+    func currentLogStatus() async -> LogStatus {
+        await logService.currentStatus()
+    }
+
+    func sendForMCP(_ request: SendRequest) async -> SendResult {
+        await enqueueSend(request, waitForCompletion: true) ?? .failed(.unexpected("发送未返回结果"))
+    }
+
     private func transition(to state: SessionState) async {
         guard stateMachine.transition(to: state) else { return }
         await eventHub.publish(.stateChanged(state))

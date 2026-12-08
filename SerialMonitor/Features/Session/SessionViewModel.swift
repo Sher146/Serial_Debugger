@@ -41,6 +41,10 @@ final class SessionViewModel: ObservableObject {
     @Published var autoRepetitionCountText = "" { didSet { persistIfNeeded() } }
     @Published var logFileNamePrefix = "serial-monitor" { didSet { persistIfNeeded() } }
     @Published var logFileFormat: LogFileFormat = .ndjson { didSet { persistIfNeeded() } }
+    @Published var mcpEnabled = false { didSet { persistIfNeeded() } }
+    @Published var mcpPort = 47_321 { didSet { persistIfNeeded() } }
+    @Published var mcpAllowSend = false { didSet { persistIfNeeded() } }
+    @Published var mcpAuthToken = "" { didSet { persistIfNeeded() } }
     @Published private(set) var sendValidationError: ValidationError?
     @Published var isSearchPresented = false
     @Published var searchQuery = ""
@@ -83,6 +87,10 @@ final class SessionViewModel: ObservableObject {
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
         logFileFormat = preferences.logFileFormat
+        mcpEnabled = preferences.mcpEnabled
+        mcpPort = preferences.mcpPort
+        mcpAllowSend = preferences.mcpAllowSend
+        mcpAuthToken = preferences.mcpAuthToken
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing
@@ -505,6 +513,10 @@ final class SessionViewModel: ObservableObject {
         preferences.showsPresets = showsPresets
         preferences.logFileNamePrefix = SafeFileName.sanitize(logFileNamePrefix)
         preferences.logFileFormat = logFileFormat
+        preferences.mcpEnabled = mcpEnabled
+        preferences.mcpPort = mcpPort
+        preferences.mcpAllowSend = mcpAllowSend
+        preferences.mcpAuthToken = mcpAuthToken
         preferences.appearance = appearance
         preferences.fontScale = fontScale
         preferences.consoleLineSpacing = consoleLineSpacing
@@ -525,6 +537,9 @@ final class SessionViewModel: ObservableObject {
     func applySettings(_ draft: AppPreferences) {
         var preferences = draft
         preferences.normalize()
+        if preferences.mcpEnabled && preferences.mcpAuthToken.isEmpty {
+            preferences.mcpAuthToken = MCPTokenGenerator.generate()
+        }
         let previousDirectoryBookmark = preferencesStore.load().logDirectoryBookmark
         isApplyingSettings = true
         configuration = preferences.defaultConfiguration
@@ -536,6 +551,10 @@ final class SessionViewModel: ObservableObject {
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
         logFileFormat = preferences.logFileFormat
+        mcpEnabled = preferences.mcpEnabled
+        mcpPort = preferences.mcpPort
+        mcpAllowSend = preferences.mcpAllowSend
+        mcpAuthToken = preferences.mcpAuthToken
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing
@@ -560,6 +579,26 @@ final class SessionViewModel: ObservableObject {
 
     func logDirectoryDescription(for preferences: AppPreferences) -> String {
         preferences.logDirectoryPath ?? "尚未选择（开始记录时询问）"
+    }
+
+    func mcpDisplayContext() -> MCPSessionDisplayContext {
+        let path = configuration.path
+        let portName: String
+        if path.isEmpty {
+            portName = ""
+        } else if let port = ports.first(where: { $0.path == path }) {
+            portName = port.displayName
+        } else {
+            portName = URL(fileURLWithPath: path).lastPathComponent
+        }
+        return MCPSessionDisplayContext(
+            portPath: path,
+            portName: portName,
+            baudRate: configuration.baudRate,
+            receiveFormat: receiveFormat,
+            textEncoding: textEncoding,
+            hexPresentation: hexPresentation
+        )
     }
 
     func selectSettingsLogDirectory(initialDirectoryPath: String? = nil) -> LogDirectorySelection? {

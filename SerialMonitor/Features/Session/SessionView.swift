@@ -4,6 +4,7 @@ import SerialCore
 
 struct SessionView: View {
     @ObservedObject var model: SessionViewModel
+    var mcpStatus: MCPServerStatus = .stopped
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -14,7 +15,7 @@ struct SessionView: View {
                 .layoutPriority(1)
                 .clipped()
 
-            SessionStatusBar(model: model)
+            SessionStatusBar(model: model, mcpStatus: mcpStatus)
         }
         .background(Color.consoleSurface)
         .background(WindowMinimumSizeBridge(minimumSize: NSSize(width: 980, height: 680)))
@@ -732,6 +733,7 @@ private struct ConsoleToolbar: View {
 private struct ConsoleLine {
     let timestamp: Date
     let direction: RecordDirection
+    let source: SendSource?
     let text: String
 }
 
@@ -757,11 +759,11 @@ private struct ConsoleLineAssembler {
     ) -> [ConsoleLine] {
         if format == .hex {
             let text = HexCodec.encode(record.rawBytes, presentation: hexPresentation)
-            return text.isEmpty ? [] : [ConsoleLine(timestamp: record.timestamp, direction: record.direction, text: text)]
+            return text.isEmpty ? [] : [ConsoleLine(timestamp: record.timestamp, direction: record.direction, source: record.source, text: text)]
         }
         if record.direction == .transmitted {
             let text = Self.trim(TextPayloadCodec.decodeForDisplay(record.rawBytes, encoding: encoding))
-            return [ConsoleLine(timestamp: record.timestamp, direction: .transmitted, text: text)]
+            return [ConsoleLine(timestamp: record.timestamp, direction: .transmitted, source: record.source, text: text)]
         }
 
         if pendingBytes.isEmpty {
@@ -775,7 +777,7 @@ private struct ConsoleLineAssembler {
             let lineBytes = pendingBytes[0..<newlineIndex]
             pendingBytes.removeSubrange(0...newlineIndex)
             let text = Self.trim(TextPayloadCodec.decodeForDisplay(Data(lineBytes), encoding: encoding))
-            lines.append(ConsoleLine(timestamp: pendingTimestamp, direction: pendingDirection, text: text))
+            lines.append(ConsoleLine(timestamp: pendingTimestamp, direction: pendingDirection, source: nil, text: text))
             if !pendingBytes.isEmpty {
                 pendingTimestamp = record.timestamp
                 pendingDirection = .received
@@ -788,7 +790,7 @@ private struct ConsoleLineAssembler {
         guard format != .hex, !pendingBytes.isEmpty else { return nil }
         let text = TextPayloadCodec.decodeForDisplay(Data(pendingBytes), encoding: encoding)
         let timestamp = pendingTimestamp == .distantPast ? Date() : pendingTimestamp
-        return ConsoleLine(timestamp: timestamp, direction: pendingDirection, text: text)
+        return ConsoleLine(timestamp: timestamp, direction: pendingDirection, source: nil, text: text)
     }
 
     private static func trim(_ text: String) -> String {
@@ -1303,8 +1305,9 @@ private struct ConsoleTextView: NSViewRepresentable {
                 ))
             }
             let directionColor: NSColor = line.direction == .received ? NSColor(Color.sessionConnected) : .controlAccentColor
+            let directionLabel = (line.direction == .transmitted && line.source == .mcp) ? "TX [AI] " : "\(line.direction.rawValue) "
             result.append(NSAttributedString(
-                string: line.direction.rawValue + " ",
+                string: directionLabel,
                 attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: directionColor]
             ))
             result.append(NSAttributedString(
@@ -1747,6 +1750,7 @@ private struct PresetEditorSheet: View {
 
 private struct SessionStatusBar: View {
     @ObservedObject var model: SessionViewModel
+    var mcpStatus: MCPServerStatus = .stopped
     @State private var showsErrorDetails = false
 
     var body: some View {
@@ -1822,6 +1826,13 @@ private struct SessionStatusBar: View {
                     .foregroundStyle(Color.sessionAttention)
             }
             Spacer(minLength: 0)
+            if case .running(let port) = mcpStatus {
+                Label("MCP :\(port)", systemImage: "sparkles")
+                    .fixedSize(horizontal: true, vertical: false)
+                    .foregroundStyle(.secondary)
+                    .help("本地 MCP 服务运行中：http://127.0.0.1:\(port)/mcp")
+                    .accessibilityIdentifier("status.mcp")
+            }
             Label(logTitle, systemImage: "record.circle")
                 .fixedSize(horizontal: true, vertical: false)
                 .foregroundStyle(logColor)
