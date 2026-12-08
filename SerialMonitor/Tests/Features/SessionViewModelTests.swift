@@ -237,13 +237,17 @@ final class SessionViewModelTests: XCTestCase {
         let (preferences, presets) = makeStores()
         var stored = preferences.load()
         stored.logDirectoryPath = NSTemporaryDirectory()
+        stored.logFileFormat = .txt
         preferences.save(stored)
         let viewModel = SessionViewModel(client: client, preferencesStore: preferences, presetStore: presets)
+        viewModel.configuration.path = "/dev/cu.usbserial-1410"
 
         viewModel.toggleLogging()
         await eventually { await client.logConfigurations.count == 1 }
-        let prefix = await client.logConfigurations.first?.fileNamePrefix
-        XCTAssertEqual(prefix, "serial-monitor")
+        let logConfig = await client.logConfigurations.first
+        XCTAssertEqual(logConfig?.fileNamePrefix, "serial-monitor")
+        XCTAssertEqual(logConfig?.portName, "cu.usbserial-1410")
+        XCTAssertEqual(logConfig?.fileFormat, .txt)
 
         viewModel.consume(.logStatusChanged(.recording))
         viewModel.toggleLogging()

@@ -3,12 +3,32 @@ import Foundation
 struct LogConfiguration: Sendable, Equatable {
     let directory: URL
     let fileNamePrefix: String
+    let portName: String?
+    let fileFormat: LogFileFormat
     let rotationMaximumBytes: Int?
+    let receiveDisplayFormat: DisplayFormat
+    let textEncoding: TextEncodingPreference
+    let hexPresentation: HexPresentation
 
-    init(directory: URL, fileNamePrefix: String = "serial-monitor", rotationMaximumBytes: Int? = nil) {
+    init(
+        directory: URL,
+        fileNamePrefix: String = "serial-monitor",
+        portName: String? = nil,
+        fileFormat: LogFileFormat = .ndjson,
+        rotationMaximumBytes: Int? = nil,
+        receiveDisplayFormat: DisplayFormat = .ascii,
+        textEncoding: TextEncodingPreference = .utf8,
+        hexPresentation: HexPresentation = HexPresentation()
+    ) {
         self.directory = directory
         self.fileNamePrefix = SafeFileName.sanitize(fileNamePrefix)
+        let trimmedPort = portName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        self.portName = trimmedPort.isEmpty ? nil : SafeFileName.sanitize(trimmedPort, fallback: "")
+        self.fileFormat = fileFormat
         self.rotationMaximumBytes = rotationMaximumBytes
+        self.receiveDisplayFormat = receiveDisplayFormat
+        self.textEncoding = textEncoding
+        self.hexPresentation = hexPresentation
     }
 }
 
@@ -28,8 +48,9 @@ actor NullLogService: LogServicing {
     func currentStatus() async -> LogStatus { .inactive }
 }
 
-/// Append-only newline-delimited JSON logger. A log failure is isolated to the
-/// logger and is surfaced through `currentStatus`; it never fails the session.
+/// Append-only file logger supporting NDJSON and plain-text formats. A log
+/// failure is isolated to the logger and surfaced through `currentStatus`; it
+/// never fails the session.
 actor FileLogService: LogServicing {
     private var handle: FileHandle?
     private var status: LogStatus = .inactive
@@ -37,17 +58,31 @@ actor FileLogService: LogServicing {
     private var fileStem = ""
     private var rotationIndex = 0
     private var currentFileBytes = 0
+    private var pendingTextBytes: [UInt8] = []
+    private var pendingTextTimestamp = Date.distantPast
+    private let textTimestampFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
+        return formatter
+    }()
 
     func start(configuration: LogConfiguration) async {
         await flushAndClose()
         self.configuration = configuration
         rotationIndex = 0
+        pendingTextBytes.removeAll(keepingCapacity: true)
+        pendingTextTimestamp = .distantPast
         do {
             try FileManager.default.createDirectory(at: configuration.directory, withIntermediateDirectories: true)
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
             let stamp = formatter.string(from: Date()).replacingOccurrences(of: ":", with: "-")
-            fileStem = "\(configuration.fileNamePrefix)-\(stamp)"
+            if let portName = configuration.portName, !portName.isEmpty {
+                fileStem = "\(configuration.fileNamePrefix)-\(portName)-\(stamp)"
+            } else {
+                fileStem = "\(configuration.fileNamePrefix)-\(stamp)"
+            }
             try openNextFile()
             status = .recording
         } catch {
@@ -58,31 +93,25 @@ actor FileLogService: LogServicing {
     }
 
     func append(_ record: CommunicationRecord) async {
-        guard handle != nil else { return }
+        guard handle != nil, let configuration else { return }
         do {
-            let entry = NDJSONLogEntry(record: record)
-            let encoder = JSONEncoder()
-            encoder.dateEncodingStrategy = .iso8601
-            let data = try encoder.encode(entry) + Data([0x0A])
-            if let limit = configuration?.rotationMaximumBytes,
-               currentFileBytes > 0,
-               currentFileBytes + data.count > limit {
-                if let activeHandle = self.handle {
-                    try activeHandle.close()
-                }
-                self.handle = nil
-                rotationIndex += 1
-                try openNextFile()
+            switch configuration.fileFormat {
+            case .ndjson:
+                let entry = NDJSONLogEntry(record: record)
+                let encoder = JSONEncoder()
+                encoder.dateEncodingStrategy = .iso8601
+                let data = try encoder.encode(entry) + Data([0x0A])
+                try writeData(data)
+            case .txt:
+                try appendText(record, configuration: configuration)
             }
-            if let activeHandle = self.handle {
-                try activeHandle.write(contentsOf: data)
-            }
-            currentFileBytes += data.count
         } catch {
             if let activeHandle = self.handle {
                 try? activeHandle.close()
             }
             self.handle = nil
+            pendingTextBytes.removeAll(keepingCapacity: true)
+            pendingTextTimestamp = .distantPast
             status = .failed(error.localizedDescription)
         }
     }
@@ -93,6 +122,11 @@ actor FileLogService: LogServicing {
     }
 
     func flushAndClose() async {
+        if handle != nil, let configuration, configuration.fileFormat == .txt {
+            try? flushPendingTextLine(configuration: configuration)
+        }
+        pendingTextBytes.removeAll(keepingCapacity: true)
+        pendingTextTimestamp = .distantPast
         guard let handle else { return }
         try? handle.synchronize()
         try? handle.close()
@@ -102,10 +136,91 @@ actor FileLogService: LogServicing {
 
     func currentStatus() async -> LogStatus { status }
 
+    private func writeData(_ data: Data) throws {
+        if let limit = configuration?.rotationMaximumBytes,
+           currentFileBytes > 0,
+           currentFileBytes + data.count > limit {
+            if let activeHandle = self.handle {
+                try activeHandle.close()
+            }
+            self.handle = nil
+            rotationIndex += 1
+            try openNextFile()
+        }
+        if let activeHandle = self.handle {
+            try activeHandle.write(contentsOf: data)
+        }
+        currentFileBytes += data.count
+    }
+
+    private func appendText(_ record: CommunicationRecord, configuration: LogConfiguration) throws {
+        if record.direction == .received, configuration.receiveDisplayFormat == .ascii {
+            if pendingTextBytes.isEmpty {
+                pendingTextTimestamp = record.timestamp
+            }
+            pendingTextBytes.append(contentsOf: record.rawBytes)
+            while let newlineIndex = pendingTextBytes.firstIndex(of: 0x0A) {
+                let lineBytes = Data(pendingTextBytes[0..<newlineIndex])
+                pendingTextBytes.removeSubrange(0...newlineIndex)
+                let text = trimLineEndings(TextPayloadCodec.decodeForDisplay(lineBytes, encoding: configuration.textEncoding))
+                try writeTextLine(timestamp: pendingTextTimestamp, direction: .received, text: text)
+                if !pendingTextBytes.isEmpty {
+                    pendingTextTimestamp = record.timestamp
+                }
+            }
+            return
+        }
+
+        try flushPendingTextLine(configuration: configuration)
+
+        if record.direction == .received {
+            let text = HexCodec.encode(record.rawBytes, presentation: configuration.hexPresentation)
+            if !text.isEmpty {
+                try writeTextLine(timestamp: record.timestamp, direction: .received, text: text)
+            }
+            return
+        }
+
+        var text: String
+        switch record.displayFormat {
+        case .ascii:
+            text = trimLineEndings(TextPayloadCodec.decodeForDisplay(record.rawBytes, encoding: configuration.textEncoding))
+        case .hex:
+            text = HexCodec.encode(record.rawBytes, presentation: configuration.hexPresentation)
+        }
+        if case .failed(let error)? = record.sendResult {
+            text += " [发送失败: \(error.localizedDescription)]"
+        }
+        try writeTextLine(timestamp: record.timestamp, direction: .transmitted, text: text)
+    }
+
+    private func flushPendingTextLine(configuration: LogConfiguration) throws {
+        guard !pendingTextBytes.isEmpty else { return }
+        let bytes = Data(pendingTextBytes)
+        pendingTextBytes.removeAll(keepingCapacity: true)
+        let timestamp = pendingTextTimestamp == .distantPast ? Date() : pendingTextTimestamp
+        pendingTextTimestamp = .distantPast
+        let text = trimLineEndings(TextPayloadCodec.decodeForDisplay(bytes, encoding: configuration.textEncoding))
+        try writeTextLine(timestamp: timestamp, direction: .received, text: text)
+    }
+
+    private func writeTextLine(timestamp: Date, direction: RecordDirection, text: String) throws {
+        let line = "\(textTimestampFormatter.string(from: timestamp)) [\(direction.rawValue)] \(text)\n"
+        try writeData(Data(line.utf8))
+    }
+
+    private func trimLineEndings(_ text: String) -> String {
+        var scalars = text.unicodeScalars
+        while let last = scalars.last, last == "\r" || last == "\n" {
+            scalars.removeLast()
+        }
+        return String(scalars)
+    }
+
     private func openNextFile() throws {
         guard let configuration else { return }
         let suffix = rotationIndex == 0 ? "" : String(format: "-%03d", rotationIndex)
-        let url = configuration.directory.appendingPathComponent("\(fileStem)\(suffix).ndjson")
+        let url = configuration.directory.appendingPathComponent("\(fileStem)\(suffix).\(configuration.fileFormat.fileExtension)")
         FileManager.default.createFile(atPath: url.path, contents: nil)
         handle = try FileHandle(forWritingTo: url)
         currentFileBytes = 0

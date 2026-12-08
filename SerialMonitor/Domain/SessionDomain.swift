@@ -12,6 +12,13 @@ enum DisplayFormat: String, Sendable, Codable, Equatable, CaseIterable {
     case hex
 }
 
+enum LogFileFormat: String, Sendable, Codable, Equatable, CaseIterable {
+    case ndjson
+    case txt
+
+    var fileExtension: String { rawValue }
+}
+
 enum AppAppearance: String, Sendable, Codable, CaseIterable, Equatable {
     case system, light, dark
 }
@@ -485,6 +492,7 @@ struct AppPreferences: Codable, Equatable {
     var logDirectoryPath: String?
     var logDirectoryBookmark: Data?
     var logFileNamePrefix = "serial-monitor"
+    var logFileFormat: LogFileFormat = .ndjson
     var appearance: AppAppearance = .system
     var fontScale: AppFontScale = .standard
     var consoleLineSpacing: ConsoleLineSpacing = .standard
@@ -503,7 +511,7 @@ struct AppPreferences: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case schemaVersion, defaultConfiguration, receiveFormat, sendFormat, lineEnding
-        case showsTimestamps, followsLatest, showsPresets, logDirectoryPath, logDirectoryBookmark, logFileNamePrefix
+        case showsTimestamps, followsLatest, showsPresets, logDirectoryPath, logDirectoryBookmark, logFileNamePrefix, logFileFormat
         case appearance, fontScale, consoleLineSpacing, textEncoding, hexPresentation
         case maximumRecords, maximumBytes, autoStartLogging, logRotationMaximumBytes
         case restoresLastConfiguration, restoresSendDraft, sendDraft, autoIntervalMilliseconds, autoRepetitionCountText
@@ -527,6 +535,7 @@ struct AppPreferences: Codable, Equatable {
         logDirectoryPath = try? values.decodeIfPresent(String.self, forKey: .logDirectoryPath)
         logDirectoryBookmark = try? values.decodeIfPresent(Data.self, forKey: .logDirectoryBookmark)
         logFileNamePrefix = decoded(String.self, .logFileNamePrefix, default: "serial-monitor")
+        logFileFormat = decoded(LogFileFormat.self, .logFileFormat, default: .ndjson)
         appearance = decoded(AppAppearance.self, .appearance, default: .system)
         fontScale = decoded(AppFontScale.self, .fontScale, default: .standard)
         consoleLineSpacing = decoded(ConsoleLineSpacing.self, .consoleLineSpacing, default: .standard)

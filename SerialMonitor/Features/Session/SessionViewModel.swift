@@ -40,6 +40,7 @@ final class SessionViewModel: ObservableObject {
     @Published var autoIntervalMilliseconds = 1_000 { didSet { persistIfNeeded() } }
     @Published var autoRepetitionCountText = "" { didSet { persistIfNeeded() } }
     @Published var logFileNamePrefix = "serial-monitor" { didSet { persistIfNeeded() } }
+    @Published var logFileFormat: LogFileFormat = .ndjson { didSet { persistIfNeeded() } }
     @Published private(set) var sendValidationError: ValidationError?
     @Published var isSearchPresented = false
     @Published var searchQuery = ""
@@ -81,6 +82,7 @@ final class SessionViewModel: ObservableObject {
         followsLatest = preferences.followsLatest
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
+        logFileFormat = preferences.logFileFormat
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing
@@ -323,7 +325,7 @@ final class SessionViewModel: ObservableObject {
             return
         }
         guard let directory = chooseLogDirectory() else { return }
-        let configuration = LogConfiguration(directory: directory, fileNamePrefix: logFileNamePrefix, rotationMaximumBytes: logRotationMaximumBytes)
+        let configuration = makeLogConfiguration(directory: directory)
         Task { await client.startLogging(configuration: configuration) }
     }
 
@@ -502,6 +504,7 @@ final class SessionViewModel: ObservableObject {
         preferences.followsLatest = followsLatest
         preferences.showsPresets = showsPresets
         preferences.logFileNamePrefix = SafeFileName.sanitize(logFileNamePrefix)
+        preferences.logFileFormat = logFileFormat
         preferences.appearance = appearance
         preferences.fontScale = fontScale
         preferences.consoleLineSpacing = consoleLineSpacing
@@ -532,6 +535,7 @@ final class SessionViewModel: ObservableObject {
         followsLatest = preferences.followsLatest
         showsPresets = preferences.showsPresets
         logFileNamePrefix = preferences.logFileNamePrefix
+        logFileFormat = preferences.logFileFormat
         appearance = preferences.appearance
         fontScale = preferences.fontScale
         consoleLineSpacing = preferences.consoleLineSpacing
@@ -591,8 +595,30 @@ final class SessionViewModel: ObservableObject {
             latestError = .validation(.invalidSetting("已开启自动记录，请先在设置中选择日志目录"))
             return
         }
-        let configuration = LogConfiguration(directory: directory, fileNamePrefix: logFileNamePrefix, rotationMaximumBytes: logRotationMaximumBytes)
+        let configuration = makeLogConfiguration(directory: directory)
         Task { await client.startLogging(configuration: configuration) }
+    }
+
+    private func makeLogConfiguration(directory: URL) -> LogConfiguration {
+        LogConfiguration(
+            directory: directory,
+            fileNamePrefix: logFileNamePrefix,
+            portName: currentLogPortName,
+            fileFormat: logFileFormat,
+            rotationMaximumBytes: logRotationMaximumBytes,
+            receiveDisplayFormat: receiveFormat,
+            textEncoding: textEncoding,
+            hexPresentation: hexPresentation
+        )
+    }
+
+    private var currentLogPortName: String? {
+        let path = configuration.path.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !path.isEmpty else { return nil }
+        if let port = ports.first(where: { $0.path == path }) {
+            return port.displayName
+        }
+        return URL(fileURLWithPath: path).lastPathComponent
     }
 
     private func chooseLogDirectory() -> URL? {

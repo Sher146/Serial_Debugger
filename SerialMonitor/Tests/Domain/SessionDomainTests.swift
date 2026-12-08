@@ -182,6 +182,62 @@ final class SessionDomainTests: XCTestCase {
         XCTAssertTrue(names.contains(where: { $0.contains("-001.ndjson") }))
     }
 
+    func testFileLogServiceIncludesPortNameAndWritesPlainTextLines() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("serial-monitor-log-txt-\(UUID().uuidString)", isDirectory: true)
+        let logger = FileLogService()
+        await logger.start(configuration: LogConfiguration(
+            directory: directory,
+            fileNamePrefix: "lab",
+            portName: "cu.usbserial-1410",
+            fileFormat: .txt
+        ))
+        // Fragmented RX chunks should assemble into a single line in txt mode.
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data("hel".utf8), displayFormat: .ascii))
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data("lo\r\nworld".utf8), displayFormat: .ascii))
+        await logger.append(CommunicationRecord(
+            direction: .transmitted,
+            rawBytes: Data("AT+RST\r\n".utf8),
+            displayFormat: .ascii,
+            source: .manual,
+            sendResult: .sent
+        ))
+        await logger.stop()
+
+        let file = try XCTUnwrap(try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil).first)
+        XCTAssertTrue(file.lastPathComponent.hasPrefix("lab-cu.usbserial-1410-"))
+        XCTAssertEqual(file.pathExtension, "txt")
+        let lines = try String(contentsOf: file, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        XCTAssertEqual(lines.count, 3)
+        XCTAssertTrue(lines[0].hasSuffix("[RX] hello"))
+        XCTAssertTrue(lines[1].hasSuffix("[RX] world"))
+        XCTAssertTrue(lines[2].hasSuffix("[TX] AT+RST"))
+    }
+
+    func testFileLogServiceRotatesPlainTextFilesUsingTxtExtension() async throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("serial-monitor-log-txt-rotate-\(UUID().uuidString)", isDirectory: true)
+        let logger = FileLogService()
+        await logger.start(configuration: LogConfiguration(
+            directory: directory,
+            fileNamePrefix: "rotate",
+            portName: "cu.mock0",
+            fileFormat: .txt,
+            rotationMaximumBytes: 20,
+            receiveDisplayFormat: .hex
+        ))
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data([0xAA, 0xBB]), displayFormat: .ascii))
+        await logger.append(CommunicationRecord(direction: .received, rawBytes: Data([0xCC, 0xDD]), displayFormat: .ascii))
+        await logger.stop()
+
+        let names = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        XCTAssertEqual(names.count, 2)
+        XCTAssertTrue(names.allSatisfy { $0.hasPrefix("rotate-cu.mock0-") && $0.hasSuffix(".txt") })
+        XCTAssertTrue(names.contains(where: { $0.contains("-001.txt") }))
+    }
+
     @MainActor
     func testCorruptPreferencesAreBackedUpThenFallBackToDefaults() throws {
         let defaults = InMemoryKeyValueStore()

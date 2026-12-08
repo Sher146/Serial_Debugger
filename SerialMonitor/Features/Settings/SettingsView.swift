@@ -261,6 +261,14 @@ struct SettingsView: View {
                     .accessibilityIdentifier("settings.log-directory.clear")
                 }
                 TextField("文件名前缀", text: $draft.logFileNamePrefix)
+                Picker("保存格式", selection: $draft.logFileFormat) {
+                    Text("NDJSON (.ndjson)").tag(LogFileFormat.ndjson)
+                    Text("纯文本 (.txt)").tag(LogFileFormat.txt)
+                }
+                .accessibilityIdentifier("settings.log-format")
+                Text("文件名格式：前缀-串口名-时间戳.\(draft.logFileFormat.fileExtension)")
+                    .appFont(.callout)
+                    .foregroundStyle(.secondary)
             }
             Section("记录策略") {
                 Toggle("成功连接后自动记录", isOn: $draft.autoStartLogging)
