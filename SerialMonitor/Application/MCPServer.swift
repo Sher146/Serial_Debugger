@@ -329,7 +329,7 @@ actor MCPProtocolRouter {
         return formatter
     }()
 
-    init(catalog: MCPSessionCatalog, allowSend: Bool = false, serverVersion: String = "1.0.9") {
+    init(catalog: MCPSessionCatalog, allowSend: Bool = false, serverVersion: String = "1.0.10") {
         self.catalog = catalog
         self.allowSend = allowSend
         self.serverVersion = serverVersion
