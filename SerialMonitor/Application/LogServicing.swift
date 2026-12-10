@@ -40,11 +40,13 @@ protocol LogServicing: Sendable {
     func flushAndClose() async
     func currentStatus() async -> LogStatus
     func currentFileInfo() async -> LogFileInfo?
+    func setBackgroundFailureHandler(_ handler: @escaping @Sendable () async -> Void) async
 }
 
 extension LogServicing {
     func appendMarker(_ marker: RecordMarker) async {}
     func currentFileInfo() async -> LogFileInfo? { nil }
+    func setBackgroundFailureHandler(_ handler: @escaping @Sendable () async -> Void) async {}
 }
 
 actor NullLogService: LogServicing {
@@ -56,8 +58,8 @@ actor NullLogService: LogServicing {
 }
 
 /// Append-only file logger supporting NDJSON and plain-text formats. A log
-/// failure is isolated to the logger and surfaced through `currentStatus`; it
-/// never fails the session.
+/// failure is isolated to the logger; background write failures also notify the
+/// session without requiring further serial traffic.
 actor FileLogService: LogServicing {
     private static let writeBufferFlushThreshold = 16 * 1_024
     private static let writeBufferFlushInterval: Duration = .milliseconds(250)
@@ -74,6 +76,8 @@ actor FileLogService: LogServicing {
     private var pendingTextTimestamp = Date.distantPast
     private var lastFileURL: URL?
     private var lastFileFormat: LogFileFormat?
+    private let write: @Sendable (FileHandle, Data) throws -> Void
+    private var backgroundFailureHandler: (@Sendable () async -> Void)?
     private let jsonEncoder: JSONEncoder = {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
@@ -85,6 +89,10 @@ actor FileLogService: LogServicing {
         formatter.dateFormat = "yyyy-MM-dd HH:mm:ss.SSS"
         return formatter
     }()
+
+    init(write: @escaping @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }) {
+        self.write = write
+    }
 
     func start(configuration: LogConfiguration) async {
         await flushAndClose()
@@ -203,6 +211,10 @@ actor FileLogService: LogServicing {
 
     func currentStatus() async -> LogStatus { status }
 
+    func setBackgroundFailureHandler(_ handler: @escaping @Sendable () async -> Void) {
+        backgroundFailureHandler = handler
+    }
+
     func currentFileInfo() async -> LogFileInfo? {
         guard let lastFileURL, let lastFileFormat else { return nil }
         let isRecording: Bool
@@ -237,7 +249,7 @@ actor FileLogService: LogServicing {
         guard !writeBuffer.isEmpty, let activeHandle = handle else { return }
         let pending = writeBuffer
         writeBuffer.removeAll(keepingCapacity: true)
-        try activeHandle.write(contentsOf: pending)
+        try write(activeHandle, pending)
     }
 
     private func scheduleBufferFlushIfNeeded() {
@@ -249,11 +261,12 @@ actor FileLogService: LogServicing {
         }
     }
 
-    private func flushWriteBufferSafely() {
+    private func flushWriteBufferSafely() async {
         do {
             try flushWriteBuffer()
         } catch {
             failLogging(error)
+            await backgroundFailureHandler?()
         }
     }
 

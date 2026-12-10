@@ -427,6 +427,7 @@ actor MCPProtocolRouter {
             case .disconnected: stateLabel = "disconnected"
             case .opening: stateLabel = "opening"
             case .connected: stateLabel = "connected"
+            case .reconnecting: stateLabel = "reconnecting"
             case .closing: stateLabel = "closing"
             case .error: stateLabel = "error"
             }

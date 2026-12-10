@@ -28,13 +28,13 @@ extension View {
     }
 }
 
-extension ToolbarContent {
+struct SessionToolbarLeadingSpace: ToolbarContent {
     @ToolbarContentBuilder
-    func sessionStatusToolbarBackground() -> some ToolbarContent {
+    var body: some ToolbarContent {
         if #available(macOS 26.0, *) {
-            self.sharedBackgroundVisibility(.hidden)
+            ToolbarSpacer(.flexible, placement: .primaryAction)
         } else {
-            self
+            ToolbarItem(placement: .automatic) { Spacer() }
         }
     }
 }

@@ -195,6 +195,7 @@ final class MCPServerTests: XCTestCase {
         for _ in 0..<5 {
             let result = try await callTool(router, name: "wait_for_output", arguments: [
                 "pattern": .string("BOOT READY"),
+                "after_seq": .int(0),
                 "timeout_ms": .int(1_000)
             ])
             XCTAssertEqual(result.isError, false)
@@ -260,7 +261,8 @@ final class MCPServerTests: XCTestCase {
 
         await server.start(port: 0, authToken: token)
         try await waitUntil { await statusBox.runningPort() != nil }
-        let port = try XCTUnwrap(await statusBox.runningPort())
+        let runningPort = await statusBox.runningPort()
+        let port = try XCTUnwrap(runningPort)
 
         let session = URLSession(configuration: .ephemeral)
         defer { session.invalidateAndCancel() }
@@ -437,7 +439,8 @@ final class MCPServerTests: XCTestCase {
         }
         await server.start(port: 0, authToken: "tok")
         try await waitUntil { await statusBox.runningPort() != nil }
-        let port = try XCTUnwrap(await statusBox.runningPort())
+        let runningPort = await statusBox.runningPort()
+        let port = try XCTUnwrap(runningPort)
         let nwPort = try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(port)))
         let clientQueue = DispatchQueue(label: "test.mcp.slowloris")
 
@@ -483,7 +486,8 @@ final class MCPServerTests: XCTestCase {
         }
         await waitServer.start(port: 0, authToken: "tok")
         try await waitUntil { await waitBox.runningPort() != nil }
-        let waitPort = try XCTUnwrap(await waitBox.runningPort())
+        let runningWaitPort = await waitBox.runningPort()
+        let waitPort = try XCTUnwrap(runningWaitPort)
 
         let urlSession = URLSession(configuration: .ephemeral)
         defer { urlSession.invalidateAndCancel() }

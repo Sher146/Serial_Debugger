@@ -168,6 +168,8 @@ final class SessionViewModel: ObservableObject {
     private var activePresetID: UUID?
     private var isApplyingSettings = false
     private var pendingAutoStartLogging = false
+    private var pendingPortSelection: String?
+    private var knownPortNames: [String: String] = [:]
 
     init(
         client: any SessionClient,
@@ -243,8 +245,22 @@ final class SessionViewModel: ObservableObject {
     var isConfigurationLocked: Bool {
         switch sessionState {
         case .opening, .connected, .closing: true
-        case .disconnected, .error: false
+        case .disconnected, .error, .reconnecting: false
         }
+    }
+
+    var isReconnecting: Bool {
+        if case .reconnecting = sessionState { return true }
+        return false
+    }
+
+    var isSelectedPortUnavailable: Bool {
+        !configuration.path.isEmpty && !ports.contains { $0.path == configuration.path }
+    }
+
+    var selectedPortName: String {
+        guard !configuration.path.isEmpty else { return "—" }
+        return knownPortNames[configuration.path] ?? URL(fileURLWithPath: configuration.path).lastPathComponent
     }
 
     var isConnected: Bool {
@@ -289,6 +305,7 @@ final class SessionViewModel: ObservableObject {
         case .disconnected: L10n.disconnected
         case .opening: L10n.opening
         case .connected: L10n.connected
+        case .reconnecting: isSelectedPortUnavailable ? L10n.waitingForDevice : L10n.reconnecting
         case .closing: L10n.closing
         case .error: L10n.connectionError
         }
@@ -301,9 +318,9 @@ final class SessionViewModel: ObservableObject {
 
     func shutdown() {
         Task {
+            await client.disconnect()
             await client.stopAutoSend()
             await client.stopLogging()
-            await client.disconnect()
         }
     }
 
@@ -311,9 +328,20 @@ final class SessionViewModel: ObservableObject {
         Task { await client.refreshPorts() }
     }
 
+    func selectPort(_ path: String) {
+        guard path != configuration.path else { return }
+        if isReconnecting {
+            pendingPortSelection = path
+            sessionState = .closing
+            Task { await client.disconnect() }
+        } else {
+            configuration.path = path
+        }
+    }
+
     func connectOrDisconnect() {
         switch sessionState {
-        case .connected, .opening, .closing:
+        case .connected, .opening, .closing, .reconnecting:
             if sessionState != .closing {
                 sessionState = .closing
             }
@@ -535,15 +563,17 @@ final class SessionViewModel: ObservableObject {
     func consume(_ event: SessionEvent) {
         switch event {
         case .portsChanged(let ports):
+            for port in ports { knownPortNames[port.path] = port.displayName }
             if self.ports != ports { self.ports = ports }
-            if !configuration.path.isEmpty, !ports.contains(where: { $0.path == configuration.path }) {
-                configuration.path = ""
-            }
             if configuration.path.isEmpty, let first = ports.first { configuration.path = first.path }
         case .stateChanged(let state):
             if sessionState != state { sessionState = state }
-            if let activeConfiguration = state.configuration, configuration != activeConfiguration {
+            if let activeConfiguration = state.configuration, pendingPortSelection == nil, configuration != activeConfiguration {
                 configuration = activeConfiguration
+            }
+            if case .disconnected = state, let pendingPortSelection {
+                configuration.path = pendingPortSelection
+                self.pendingPortSelection = nil
             }
             switch state {
             case .connected:
@@ -555,7 +585,7 @@ final class SessionViewModel: ObservableObject {
                         pendingAutoStartLogging = true
                     }
                 }
-            case .disconnected, .closing, .error:
+            case .disconnected, .closing, .error, .reconnecting:
                 pendingAutoStartLogging = false
             case .opening:
                 break

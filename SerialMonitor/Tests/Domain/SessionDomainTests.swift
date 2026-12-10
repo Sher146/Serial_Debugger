@@ -1,8 +1,17 @@
+import AppKit
 import XCTest
 import SerialCore
 @testable import SerialMonitor
 
 final class SessionDomainTests: XCTestCase {
+    #if SERIAL_MONITOR_HEADLESS_TESTS
+    @MainActor
+    func testUnitTestHostDoesNotCreateWindowsOrActivate() {
+        XCTAssertEqual(NSApp.activationPolicy(), .prohibited)
+        XCTAssertTrue(NSApp.windows.isEmpty)
+    }
+    #endif
+
     @MainActor
     func testPreferencesMigrateLegacyPayloadWithoutDiscardingValues() throws {
         let defaults = InMemoryKeyValueStore()
@@ -56,7 +65,7 @@ final class SessionDomainTests: XCTestCase {
     }
 
     func testToolbarLayoutUsesWidePortPickerAndLargeIconTargets() {
-        XCTAssertEqual(DesignTokens.toolbarPortPickerWidth, 360)
+        XCTAssertEqual(DesignTokens.toolbarPortPickerWidth, 280)
         XCTAssertGreaterThanOrEqual(DesignTokens.toolbarIconTargetSize, 32)
     }
 

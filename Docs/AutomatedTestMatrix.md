@@ -7,7 +7,7 @@
 | 命令 | 阶段 |
 |---|---|
 | `run-automated-tests.zsh` / `--all` / `--ci` | SerialCore → App 单元/PTY → UI |
-| `--quick` | SerialCore → App 单元/PTY（跳过 UI） |
+| `--quick` | SerialCore → 后台 App 单元/PTY（跳过 UI，不显示窗口、不激活应用） |
 | `--ui-only` | 仅 XCUITest |
 | `--stress` | 默认套件 + `Scripts/pty_stress.py`（默认 30 分钟） |
 | `--stress-minutes N` | 调整 Py PTY 压测时长 |
@@ -16,6 +16,10 @@
 
 每次运行把 `.xcresult`、逐阶段日志、覆盖率报告与 `summary.json` / `summary.md`
 写入 gitignore 的 `TestArtifacts/<时间戳>/`。任一阶段失败时退出码非零并列出失败阶段。
+
+App 单元/PTY 阶段通过 `SERIAL_MONITOR_HEADLESS_TESTS` 编译条件与 `LSBackgroundOnly`
+启动无窗口测试宿主，并禁用 App 激活与真实会话装配。UI 阶段单独使用正常应用构建，
+会操作当前登录桌面；需要无打扰回归时使用 `--quick`，将 UI 阶段安排在 CI 或独立桌面环境。
 
 ## 覆盖矩阵
 

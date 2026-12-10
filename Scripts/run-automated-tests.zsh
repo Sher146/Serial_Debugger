@@ -6,7 +6,7 @@
 # bundles are written to the gitignored `TestArtifacts/<timestamp>/` directory.
 #
 #   zsh Scripts/run-automated-tests.zsh                 # SerialCore + unit/PTY + UI
-#   zsh Scripts/run-automated-tests.zsh --quick         # skip UI
+#   zsh Scripts/run-automated-tests.zsh --quick         # headless unit/PTY, skip UI
 #   zsh Scripts/run-automated-tests.zsh --ui-only       # UI only
 #   zsh Scripts/run-automated-tests.zsh --all           # explicit full non-stress run
 #   zsh Scripts/run-automated-tests.zsh --stress        # full run + Py PTY 30-minute stress
@@ -26,7 +26,7 @@ configuration=Debug
 
 usage() {
   print "Usage: zsh Scripts/run-automated-tests.zsh [options]"
-  print "  --quick              SerialCore + App unit/PTY only (skip UI)."
+  print "  --quick              Headless SerialCore + App unit/PTY only (skip UI)."
   print "  --ui-only            Only run XCUITest."
   print "  --all, --ci          Full non-stress run (default)."
   print "  --stress             Full run plus Scripts/pty_stress.py."
@@ -119,6 +119,8 @@ run_app_unit() {
     -destination 'platform=macOS,arch=arm64' \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \
+    INFOPLIST_KEY_LSBackgroundOnly=YES \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SERIAL_MONITOR_HEADLESS_TESTS' \
     -derivedDataPath "$derived_data" \
     -resultBundlePath "$bundle" \
     -enableCodeCoverage YES \
@@ -174,6 +176,8 @@ run_xctest_stress() {
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \
     'OTHER_SWIFT_FLAGS=$(inherited) -DPTY_STRESS' \
+    INFOPLIST_KEY_LSBackgroundOnly=YES \
+    'SWIFT_ACTIVE_COMPILATION_CONDITIONS=$(inherited) SERIAL_MONITOR_HEADLESS_TESTS' \
     -derivedDataPath "$derived_data" \
     -resultBundlePath "$bundle" \
     -enableCodeCoverage YES \

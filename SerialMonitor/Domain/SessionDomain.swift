@@ -378,12 +378,13 @@ enum SessionState: Sendable, Equatable {
     case disconnected
     case opening(SerialConfiguration)
     case connected(SerialConfiguration)
+    case reconnecting(SerialConfiguration)
     case closing
     case error(SessionError)
 
     var configuration: SerialConfiguration? {
         switch self {
-        case .opening(let configuration), .connected(let configuration): configuration
+        case .opening(let configuration), .connected(let configuration), .reconnecting(let configuration): configuration
         case .disconnected, .closing, .error: nil
         }
     }
@@ -403,7 +404,8 @@ struct SessionStateMachine: Sendable {
         case (.disconnected, .opening), (.opening, .connected), (.opening, .error),
              (.opening, .closing), (.connected, .closing), (.connected, .error),
              (.closing, .disconnected), (.closing, .error), (.error, .opening),
-             (.error, .closing):
+             (.error, .closing), (.connected, .reconnecting),
+             (.reconnecting, .connected), (.reconnecting, .closing), (.reconnecting, .error):
             true
         default:
             false

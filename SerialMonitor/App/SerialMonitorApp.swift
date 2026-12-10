@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SerialCore
 
@@ -8,7 +9,12 @@ struct SerialMonitorApp: App {
     @StateObject private var mcpController: MCPBridgeController
 
     init() {
+        #if SERIAL_MONITOR_HEADLESS_TESTS
+        NSApplication.shared.setActivationPolicy(.prohibited)
+        let env = SessionEnvironment.bootstrap(arguments: ["-ui-testing-scenario", "echo"])
+        #else
         let env = SessionEnvironment.bootstrap(arguments: ProcessInfo.processInfo.arguments)
+        #endif
         environment = env
         _mcpController = StateObject(wrappedValue: MCPBridgeController(
             preferencesStore: env.preferencesStore,
@@ -17,6 +23,10 @@ struct SerialMonitorApp: App {
     }
 
     var body: some Scene {
+        #if SERIAL_MONITOR_HEADLESS_TESTS
+        // Hosted unit/PTY tests need the app executable, but no session windows.
+        Settings { EmptyView() }
+        #else
         WindowGroup(L10n.appName) {
             SessionWindowView(environment: environment, registry: windows, mcpController: mcpController)
         }
@@ -28,6 +38,7 @@ struct SerialMonitorApp: App {
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 760, height: 560)
+        #endif
     }
 }
 
@@ -52,7 +63,7 @@ private struct SessionCommands: Commands {
             Button("刷新端口") { model?.refreshPorts() }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(model == nil || model?.isConfigurationLocked == true)
-            Button(model?.isConnected == true ? "断开" : "连接") { model?.connectOrDisconnect() }
+            Button(model?.isReconnecting == true ? L10n.cancelReconnect : model?.isConfigurationLocked == true ? L10n.disconnect : L10n.connect) { model?.connectOrDisconnect() }
                 .keyboardShortcut("k", modifiers: .command)
                 .disabled(model == nil)
         }

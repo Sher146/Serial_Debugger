@@ -20,9 +20,13 @@ actor SessionCoordinator: SessionClient {
     private var ports: [SerialPortDescriptor] = []
     private var latestError: SessionError?
     private var connectionAttemptID = UUID()
+    private var connectionIntentID = UUID()
+    private var connectionOperationTask: Task<Void, Never>?
+    private var reconnectTask: Task<Void, Never>?
     private var receiveTask: Task<Void, Never>?
     private var connectionEventTask: Task<Void, Never>?
     private var txPumpTask: Task<Void, Never>?
+    private var txPumpID = UUID()
     private var autoSendTask: Task<Void, Never>?
     private var portMonitorTask: Task<Void, Never>?
     private var autoSendID = UUID()
@@ -89,12 +93,45 @@ actor SessionCoordinator: SessionClient {
     }
 
     func connect(configuration: SerialConfiguration) async {
+        let intent = invalidateConnectionIntent()
+        await runConnectionOperation { coordinator in
+            await coordinator.openConnection(configuration: configuration, intent: intent)
+        }
+    }
+
+    private func invalidateConnectionIntent() -> UUID {
+        connectionIntentID = UUID()
+        connectionAttemptID = UUID()
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        return connectionIntentID
+    }
+
+    /// Lifecycle work is ordered across actor suspension points; cancelling an
+    /// intent invalidates queued opens before they can acquire a port or publish.
+    private func runConnectionOperation(
+        _ operation: @escaping @Sendable (SessionCoordinator) async -> Void
+    ) async {
+        let previous = connectionOperationTask
+        let task = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            await operation(self)
+        }
+        connectionOperationTask = task
+        await task.value
+        if connectionOperationTask == task { connectionOperationTask = nil }
+    }
+
+    private func openConnection(configuration: SerialConfiguration, intent: UUID) async {
+        guard connectionIntentID == intent else { return }
         await disconnectCurrentSession(publishDisconnected: false)
         await awaitPendingLogStop()
         if case .recording = await logService.currentStatus() {
             await stopLoggingSerialized()
         }
         await publishLogStatus(await logService.currentStatus(), force: false)
+        guard connectionIntentID == intent else { return }
 
         if let portLeases {
             guard await portLeases.acquire(configuration.path, owner: leaseOwner) else {
@@ -109,30 +146,99 @@ actor SessionCoordinator: SessionClient {
             }
             leasedPath = configuration.path
         }
+        guard connectionIntentID == intent else {
+            await releasePortLease()
+            return
+        }
 
         let attempt = UUID()
         connectionAttemptID = attempt
         latestError = nil
         await transition(to: .opening(configuration))
         await eventHub.publish(.latestErrorChanged(nil))
+        guard connectionIntentID == intent else { return }
 
         do {
             try await serialPort.open(configuration: configuration)
-            guard connectionAttemptID == attempt else {
+            guard connectionIntentID == intent, connectionAttemptID == attempt else {
                 await serialPort.close()
                 return
             }
             await transition(to: .connected(configuration))
+            guard connectionIntentID == intent else { return }
             startReceiveTasks(for: attempt)
         } catch {
             guard connectionAttemptID == attempt else { return }
-            await fail(SessionError.map(error), attempt: attempt)
+            await finishFailedConnection(SessionError.map(error), attempt: attempt, intent: intent)
         }
     }
 
     func disconnect() async {
-        connectionAttemptID = UUID()
-        await disconnectCurrentSession(publishDisconnected: true)
+        _ = invalidateConnectionIntent()
+        await runConnectionOperation { coordinator in
+            await coordinator.disconnectCurrentSession(publishDisconnected: true)
+        }
+    }
+
+    private func startReconnecting(configuration: SerialConfiguration, intent: UUID) {
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self, portPollInterval] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: portPollInterval) } catch { return }
+                guard !Task.isCancelled, let self else { return }
+                await self.runConnectionOperation { coordinator in
+                    await coordinator.reconnectIfAvailable(configuration: configuration, intent: intent)
+                }
+            }
+        }
+    }
+
+    private func reconnectIfAvailable(configuration: SerialConfiguration, intent: UUID) async {
+        guard connectionIntentID == intent, case .reconnecting = stateMachine.state else { return }
+        let available = await serialPort.availablePorts()
+        guard connectionIntentID == intent else { return }
+        if ports != available {
+            ports = available
+            await eventHub.publish(.portsChanged(available))
+        }
+        guard connectionIntentID == intent, available.contains(where: { $0.path == configuration.path }) else { return }
+        if let portLeases {
+            guard await portLeases.acquire(configuration.path, owner: leaseOwner) else { return }
+            leasedPath = configuration.path
+        }
+        guard connectionIntentID == intent else {
+            await releasePortLease()
+            return
+        }
+        let attempt = UUID()
+        connectionAttemptID = attempt
+        do {
+            try await serialPort.open(configuration: configuration)
+            guard connectionIntentID == intent, connectionAttemptID == attempt else {
+                await serialPort.close()
+                await releasePortLease()
+                return
+            }
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            latestError = nil
+            await eventHub.publish(.latestErrorChanged(nil))
+            await transition(to: .connected(configuration))
+            guard connectionIntentID == intent else { return }
+            startReceiveTasks(for: attempt)
+        } catch {
+            await serialPort.close()
+            await releasePortLease()
+            guard connectionIntentID == intent else { return }
+            let error = SessionError.map(error)
+            if case .serial(let serialError) = error,
+               [.portNotFound, .deviceRemoved, .portBusy].contains(serialError.category) { return }
+            reconnectTask?.cancel()
+            reconnectTask = nil
+            latestError = error
+            await transition(to: .error(error))
+            await eventHub.publish(.latestErrorChanged(error))
+        }
     }
 
     func send(_ request: SendRequest) async {
@@ -166,6 +272,9 @@ actor SessionCoordinator: SessionClient {
 
     func startLogging(configuration: LogConfiguration) async {
         await awaitPendingLogStop()
+        await logService.setBackgroundFailureHandler { [weak self] in
+            await self?.refreshLogStatus()
+        }
         await logService.start(configuration: configuration)
         await publishLogStatus(await logService.currentStatus(), force: true)
     }
@@ -332,25 +441,28 @@ actor SessionCoordinator: SessionClient {
 
     private func startTXPumpIfNeeded() {
         guard txPumpTask == nil else { return }
+        let identifier = UUID()
+        txPumpID = identifier
         txPumpTask = Task { [weak self] in
-            await self?.drainTXQueue()
+            await self?.drainTXQueue(identifier: identifier)
         }
     }
 
-    private func drainTXQueue() async {
-        defer { txPumpTask = nil }
-        while !Task.isCancelled, let queued = await txQueue.dequeue() {
+    private func drainTXQueue(identifier: UUID) async {
+        defer { if txPumpID == identifier { txPumpTask = nil } }
+        while !Task.isCancelled, txPumpID == identifier, let queued = await txQueue.dequeue() {
             guard case .connected = stateMachine.state else {
                 await completeSend(queued.recordID, result: .failed(.notConnected))
                 continue
             }
+            let attempt = connectionAttemptID
             do {
                 try await serialPort.write(queued.request.payload, deadline: clock.now.advanced(by: writeTimeout))
                 await completeSend(queued.recordID, result: .sent)
             } catch {
                 let sessionError = SessionError.map(error)
                 await completeSend(queued.recordID, result: .failed(sessionError))
-                await fail(sessionError, attempt: connectionAttemptID)
+                await fail(sessionError, attempt: attempt)
                 return
             }
         }
@@ -398,6 +510,10 @@ actor SessionCoordinator: SessionClient {
         statusFlushTask?.cancel()
         statusFlushTask = nil
         await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
+        await refreshLogStatus()
+    }
+
+    private func refreshLogStatus() async {
         await publishLogStatus(await logService.currentStatus(), force: false)
     }
 
@@ -448,13 +564,36 @@ actor SessionCoordinator: SessionClient {
     }
 
     private func fail(_ error: SessionError, attempt: UUID) async {
-        guard connectionAttemptID == attempt else { return }
+        let intent = connectionIntentID
+        await runConnectionOperation { coordinator in
+            await coordinator.finishFailedConnection(error, attempt: attempt, intent: intent)
+        }
+    }
+
+    private func finishFailedConnection(_ error: SessionError, attempt: UUID, intent: UUID) async {
+        guard connectionIntentID == intent, connectionAttemptID == attempt else { return }
+        let recoveryConfiguration: SerialConfiguration?
+        if case .connected(let configuration) = stateMachine.state,
+           case .serial(let serialError) = error,
+           [.deviceRemoved, .portNotFound].contains(serialError.category) {
+            recoveryConfiguration = configuration
+        } else {
+            recoveryConfiguration = nil
+        }
         switch stateMachine.state {
         case .opening, .connected:
             break
-        case .disconnected, .closing, .error:
+        case .disconnected, .closing, .error, .reconnecting:
             return
         }
+        connectionAttemptID = UUID()
+        latestError = recoveryConfiguration == nil ? error : nil
+        if let recoveryConfiguration {
+            await transition(to: .reconnecting(recoveryConfiguration))
+        } else {
+            await transition(to: .error(error))
+        }
+        await eventHub.publish(.latestErrorChanged(latestError))
         recordBatchTask?.cancel()
         recordBatchTask = nil
         statusFlushTask?.cancel()
@@ -462,6 +601,8 @@ actor SessionCoordinator: SessionClient {
         receiveTask?.cancel()
         connectionEventTask?.cancel()
         txPumpTask?.cancel()
+        txPumpTask = nil
+        txPumpID = UUID()
         await stopAutoSend()
         let cancelled = await txQueue.cancelAll()
         for queued in cancelled {
@@ -470,13 +611,14 @@ actor SessionCoordinator: SessionClient {
         resumePendingSendContinuations(with: .failed(error))
         await serialPort.close()
         await releasePortLease()
-        latestError = error
-        await transition(to: .error(error))
-        await eventHub.publish(.latestErrorChanged(error))
         await flushPendingRecordEvents()
         await stopLoggingSerialized()
         await eventHub.publish(.statisticsChanged(await recordStore.statistics()))
         await publishLogStatus(await logService.currentStatus(), force: false)
+        guard connectionIntentID == intent else { return }
+        if let recoveryConfiguration {
+            startReconnecting(configuration: recoveryConfiguration, intent: intent)
+        }
     }
 
     private func disconnectCurrentSession(publishDisconnected: Bool) async {
@@ -492,6 +634,8 @@ actor SessionCoordinator: SessionClient {
         receiveTask?.cancel()
         connectionEventTask?.cancel()
         txPumpTask?.cancel()
+        txPumpTask = nil
+        txPumpID = UUID()
         if wasActive { await transition(to: .closing) }
         await stopAutoSend()
         let cancelled = await txQueue.cancelAll()

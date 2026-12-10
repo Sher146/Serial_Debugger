@@ -54,6 +54,7 @@ enum SessionUITestScenario: String, Sendable {
     case deviceRemoval = "device-removal"
     case burst
     case autoSendLoop = "auto-send"
+    case reconnecting
 
     init?(arguments: [String]) {
         guard let index = arguments.firstIndex(of: "-ui-testing-scenario"),
@@ -69,7 +70,7 @@ enum SessionUITestScenario: String, Sendable {
 actor SessionScenarioClient: SessionClient {
     private let scenario: SessionUITestScenario
     private let eventHub = SessionEventHub()
-    private let ports = [SerialPortDescriptor(path: "/dev/cu.ui-test", displayName: "cu.Bluetooth-Incoming-Port")]
+    private var ports = [SerialPortDescriptor(path: "/dev/cu.ui-test", displayName: "cu.Bluetooth-Incoming-Port")]
     private var state: SessionState = .disconnected
     private var records: [CommunicationRecord] = []
     private var receivedByteCount = 0
@@ -207,6 +208,12 @@ actor SessionScenarioClient: SessionClient {
                 try? await Task.sleep(for: .seconds(2))
                 await self?.removeDevice(attempt: attempt)
             }
+        case .reconnecting:
+            await append(CommunicationRecord(direction: .received, rawBytes: Data("Device ready\r\nReceiving serial data…\r\n".utf8), displayFormat: .ascii))
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(2))
+                await self?.waitForDevice(configuration: configuration, attempt: attempt)
+            }
         default:
             break
         }
@@ -223,6 +230,14 @@ actor SessionScenarioClient: SessionClient {
         latestError = error
         state = .error(error)
         await eventHub.publish(.latestErrorChanged(error))
+        await eventHub.publish(.stateChanged(state))
+    }
+
+    private func waitForDevice(configuration: SerialConfiguration, attempt: UUID) async {
+        guard attemptID == attempt, case .connected = state else { return }
+        ports = [SerialPortDescriptor(path: "/dev/cu.other-device", displayName: "cu.other-device")]
+        state = .reconnecting(configuration)
+        await eventHub.publish(.portsChanged(ports))
         await eventHub.publish(.stateChanged(state))
     }
 

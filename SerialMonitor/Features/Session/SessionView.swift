@@ -77,20 +77,25 @@ private struct SessionToolbarContent: ToolbarContent {
     @State private var showsAdvancedParameters = false
 
     var body: some ToolbarContent {
-        ToolbarItemGroup(placement: .automatic) {
+        SessionToolbarLeadingSpace()
+        ToolbarItemGroup(placement: .primaryAction) {
             // A plain Picker in an NSToolbar does not reliably draw its selected
             // value on macOS 26/27, so the port and baud selectors are Menus with
             // an explicit label that always shows the current value.
             Menu {
+                if model.isSelectedPortUnavailable {
+                    Text("\(currentPortName) · \(L10n.portUnavailable)")
+                    Divider()
+                }
                 if model.ports.isEmpty {
                     Text("—")
                 } else {
                     ForEach(model.ports) { port in
-                        Button(port.displayName) { model.configuration.path = port.path }
+                        Button(port.displayName) { model.selectPort(port.path) }
                     }
                 }
             } label: {
-                Text(currentPortName)
+                Text(model.isSelectedPortUnavailable ? "\(currentPortName) · \(L10n.portUnavailable)" : currentPortName)
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(width: DesignTokens.toolbarPortPickerWidth - 40, alignment: .leading)
@@ -114,7 +119,7 @@ private struct SessionToolbarContent: ToolbarContent {
                 .accessibilityIdentifier("session.refresh")
         }
 
-        ToolbarItemGroup(placement: .automatic) {
+        ToolbarItemGroup(placement: .primaryAction) {
             Menu {
                 ForEach(BaudRateCatalog.rates(including: model.configuration.baudRate), id: \.self) { rate in
                     Button(BaudRateCatalog.label(for: rate)) { model.configuration.baudRate = rate }
@@ -135,12 +140,14 @@ private struct SessionToolbarContent: ToolbarContent {
             .accessibilityLabel(L10n.baudRate)
             .accessibilityValue(BaudRateCatalog.label(for: model.configuration.baudRate))
             .accessibilityIdentifier("session.baud-rate")
+            .disabled(model.isReconnecting)
 
             Button(parameterSummary, systemImage: "slider.horizontal.3") {
                 showsAdvancedParameters.toggle()
             }
                 .toolbarIconControl()
                 .disabled(model.isConfigurationLocked)
+                .disabled(model.isReconnecting)
                 .popover(isPresented: $showsAdvancedParameters, arrowEdge: .bottom) {
                     AdvancedParametersPopover(configuration: $model.configuration)
                         .padding(DesignTokens.standardSpacing)
@@ -162,12 +169,6 @@ private struct SessionToolbarContent: ToolbarContent {
                 .accessibilityIdentifier("log.toggle")
                 .help(logButtonTitle)
         }
-
-        ToolbarItem(placement: .primaryAction) {
-            SessionStatusBadge(state: model.sessionState, title: model.statusTitle)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .sessionStatusToolbarBackground()
 
         ToolbarItem(placement: .primaryAction) {
             connectionControl
@@ -194,6 +195,7 @@ private struct SessionToolbarContent: ToolbarContent {
         .fixedSize(horizontal: true, vertical: false)
         .appFont(.control)
         .accessibilityIdentifier("session.connect-button")
+        .disabled(model.sessionState == .closing)
     }
 
     private var parameterSummary: String {
@@ -207,11 +209,7 @@ private struct SessionToolbarContent: ToolbarContent {
     }
 
     private var currentPortName: String {
-        guard !model.configuration.path.isEmpty else { return "—" }
-        if let port = model.ports.first(where: { $0.path == model.configuration.path }) {
-            return port.displayName
-        }
-        return URL(fileURLWithPath: model.configuration.path).lastPathComponent
+        model.selectedPortName
     }
 
     private var connectionButtonTitle: String {
@@ -220,13 +218,14 @@ private struct SessionToolbarContent: ToolbarContent {
         case .opening: L10n.cancel
         case .connected, .closing: L10n.disconnect
         case .error: L10n.reconnect
+        case .reconnecting: L10n.cancelReconnect
         }
     }
 
     private var connectionButtonTint: Color {
         switch model.sessionState {
         case .connected, .closing: .sessionError
-        case .opening: .sessionAttention
+        case .opening, .reconnecting: .sessionAttention
         case .disconnected, .error: .accentColor
         }
     }
@@ -256,8 +255,7 @@ private struct SessionStatusBadge: View {
                 .fixedSize(horizontal: true, vertical: false)
         }
         .appFont(.callout, weight: .medium)
-        .padding(.horizontal, DesignTokens.compactSpacing)
-        .frame(minHeight: DesignTokens.toolbarIconTargetSize)
+        .frame(minHeight: 20)
         .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(color)
         .accessibilityElement(children: .ignore)
@@ -269,7 +267,7 @@ private struct SessionStatusBadge: View {
     private var color: Color {
         switch state {
         case .connected: .sessionConnected
-        case .opening, .closing: .sessionAttention
+        case .opening, .closing, .reconnecting: .sessionAttention
         case .error: .sessionError
         case .disconnected: .secondary
         }
@@ -278,7 +276,7 @@ private struct SessionStatusBadge: View {
     private var symbolName: String {
         switch state {
         case .connected: "checkmark.circle.fill"
-        case .opening, .closing: "arrow.triangle.2.circlepath.circle.fill"
+        case .opening, .closing, .reconnecting: "arrow.triangle.2.circlepath.circle.fill"
         case .error: "exclamationmark.circle.fill"
         case .disconnected: "circle.fill"
         }
@@ -291,6 +289,7 @@ private struct SessionStatusBadge: View {
         case .connected: "connected"
         case .closing: "closing"
         case .error: "error"
+        case .reconnecting: "reconnecting"
         }
     }
 }
@@ -1818,6 +1817,11 @@ private struct SessionStatusBar: View {
 
     private var statisticsRow: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
+            SessionStatusBadge(state: model.sessionState, title: model.statusTitle)
+            Rectangle()
+                .fill(Color.panelSeparator)
+                .frame(width: 1, height: 12)
+                .accessibilityHidden(true)
             Label(portSummary, systemImage: "cable.connector")
                 .lineLimit(1)
                 .truncationMode(.middle)

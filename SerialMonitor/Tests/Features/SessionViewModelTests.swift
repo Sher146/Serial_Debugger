@@ -92,6 +92,40 @@ final class SessionViewModelTests: XCTestCase {
         XCTAssertEqual(viewModel.statistics?.receivedByteCount, 8)
     }
 
+    func testMissingSelectedPortIsPreservedAcrossPortListUpdates() {
+        let (preferences, presets) = makeStores()
+        let viewModel = SessionViewModel(client: SessionClientStub(), preferencesStore: preferences, presetStore: presets)
+        let original = SerialPortDescriptor(path: "/dev/cu.original", displayName: "Original device")
+        let other = SerialPortDescriptor(path: "/dev/cu.other")
+        viewModel.consume(.portsChanged([original, other]))
+        viewModel.selectPort(original.path)
+        viewModel.consume(.portsChanged([other]))
+        XCTAssertEqual(viewModel.configuration.path, original.path)
+        XCTAssertEqual(viewModel.selectedPortName, original.displayName)
+        XCTAssertTrue(viewModel.isSelectedPortUnavailable)
+        viewModel.consume(.portsChanged([]))
+        XCTAssertEqual(viewModel.configuration.path, original.path)
+        viewModel.consume(.portsChanged([other, original]))
+        XCTAssertEqual(viewModel.configuration.path, original.path)
+        XCTAssertFalse(viewModel.isSelectedPortUnavailable)
+    }
+
+    func testSelectingPortWhileReconnectingCancelsBeforeApplyingSelection() async {
+        let (preferences, presets) = makeStores()
+        let client = RecordingSessionClient()
+        let viewModel = SessionViewModel(client: client, preferencesStore: preferences, presetStore: presets)
+        let original = SerialConfiguration(path: "/dev/cu.original")
+        viewModel.consume(.stateChanged(.reconnecting(original)))
+        XCTAssertTrue(viewModel.isReconnecting)
+        XCTAssertEqual(viewModel.statusTitle, L10n.waitingForDevice)
+
+        viewModel.selectPort("/dev/cu.other")
+        await eventually { await client.disconnectCount == 1 }
+        viewModel.consume(.stateChanged(.disconnected))
+        XCTAssertEqual(viewModel.configuration.path, "/dev/cu.other")
+        XCTAssertFalse(viewModel.isReconnecting)
+    }
+
     func testPausedDisplayBuffersRecordsUntilResume() {
         let viewModel = SessionViewModel(client: SessionClientStub())
         let first = CommunicationRecord(direction: .received, rawBytes: Data([0x01]), displayFormat: .hex)
@@ -532,6 +566,7 @@ private actor SessionClientStub: SessionClient {
 }
 
 private actor RecordingSessionClient: SessionClient {
+    private(set) var disconnectCount = 0
     private(set) var autoSendSchedules: [AutoSendSchedule] = []
     private(set) var stopAutoSendCount = 0
     private(set) var logConfigurations: [LogConfiguration] = []
@@ -545,7 +580,7 @@ private actor RecordingSessionClient: SessionClient {
 
     func refreshPorts() async {}
     func connect(configuration: SerialConfiguration) async {}
-    func disconnect() async {}
+    func disconnect() async { disconnectCount += 1 }
     func send(_ request: SendRequest) async {}
     func startAutoSend(_ schedule: AutoSendSchedule) async { autoSendSchedules.append(schedule) }
     func stopAutoSend() async { stopAutoSendCount += 1 }
