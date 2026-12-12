@@ -1,6 +1,17 @@
 import AppKit
 import SwiftUI
 
+struct SessionSidebarMaterial: NSViewRepresentable {
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let view = NSVisualEffectView()
+        view.material = .sidebar
+        view.blendingMode = .behindWindow
+        return view
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {}
+}
+
 /// P2 中唯一允许使用 macOS 26 可用性判断的位置。
 struct GlassContainerModifier: ViewModifier {
     let cornerRadius: CGFloat

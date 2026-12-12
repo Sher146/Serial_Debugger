@@ -33,6 +33,13 @@ struct SettingsWindowConfigurationBridge: NSViewRepresentable {
 struct WindowMinimumSizeBridge: NSViewRepresentable {
     let minimumSize: NSSize
 
+    private static let toolbarSurface = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return NSColor.windowBackgroundColor.blended(
+            withFraction: isDark ? 0.05 : 0.035, of: isDark ? .white : .black
+        ) ?? .windowBackgroundColor
+    }
+
     func makeNSView(context: Context) -> NSView {
         let view = NSView()
         DispatchQueue.main.async {
@@ -51,6 +58,8 @@ struct WindowMinimumSizeBridge: NSViewRepresentable {
         // places the console and preset toolbars underneath the window toolbar.
         window.styleMask.remove(.fullSizeContentView)
         window.titleVisibility = .hidden
+        window.titlebarAppearsTransparent = true
+        window.backgroundColor = Self.toolbarSurface
         window.titlebarSeparatorStyle = .none
         window.contentMinSize = minimumSize
         window.isMovableByWindowBackground = true

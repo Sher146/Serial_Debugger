@@ -65,8 +65,10 @@ extension View {
         modifier(AppFontModifier(role: role, weight: weight))
     }
 
-    /// Rounded opaque surface used for panels and text boxes so every container
-    /// shares the same corner radius and style.
+    func sessionGroupSurface() -> some View {
+        modifier(SessionGroupSurface())
+    }
+
     func containerSurface(cornerRadius: CGFloat = DesignTokens.containerCornerRadius) -> some View {
         background(Color.consoleSurface, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
@@ -74,6 +76,37 @@ extension View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Color.panelSeparator)
                     .allowsHitTesting(false)
+            }
+    }
+}
+
+struct PanelDivider: View {
+    @Environment(\.pixelLength) private var pixelLength
+    let axis: Axis
+
+    var body: some View {
+        Color.panelSeparator
+            .background(Color.windowSurface)
+            .frame(width: axis == .vertical ? pixelLength : nil,
+                   height: axis == .horizontal ? pixelLength : nil)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct SessionGroupSurface: ViewModifier {
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: DesignTokens.containerCornerRadius, style: .continuous)
+        content
+            .background(Color.primary.opacity(scheme == .dark ? 0.065 : 0.035), in: shape)
+            .clipShape(shape)
+            .overlay {
+                if contrast == .increased {
+                    shape.strokeBorder(Color.panelSeparator).allowsHitTesting(false)
+                }
             }
     }
 }
@@ -93,7 +126,7 @@ enum DesignTokens {
     static let containerCornerRadius: CGFloat = 10
     static let toolbarPortPickerWidth: CGFloat = 280
     static let toolbarIconTargetSize: CGFloat = 32
-    static let inspectorWidth: CGFloat = 280
+    static let inspectorWidth: CGFloat = 256
     static let sendEditorHeight: CGFloat = 80
 
     /// Resolved monospaced point size for the console/editors given the global scale.
@@ -103,25 +136,13 @@ enum DesignTokens {
 }
 
 extension Color {
-    static let sessionConnected = statusColor(
-        light: NSColor(srgbRed: 0.09, green: 0.50, blue: 0.24, alpha: 1),
-        dark: NSColor(srgbRed: 0.40, green: 0.84, blue: 0.54, alpha: 1)
-    )
-    static let sessionAttention = statusColor(
-        light: NSColor(srgbRed: 0.71, green: 0.28, blue: 0.03, alpha: 1),
-        dark: NSColor(srgbRed: 0.98, green: 0.69, blue: 0.30, alpha: 1)
-    )
-    static let sessionError = statusColor(
-        light: NSColor(srgbRed: 0.85, green: 0.18, blue: 0.13, alpha: 1),
-        dark: NSColor(srgbRed: 1.00, green: 0.42, blue: 0.39, alpha: 1)
-    )
+    static let sessionConnected = Color(nsColor: .systemGreen)
+    static let sessionAttention = Color(nsColor: .systemOrange)
+    static let sessionError = Color(nsColor: .systemRed)
+    static let sessionReceive = Color(nsColor: .systemTeal)
+    static let sessionTransmit = Color(nsColor: .systemBlue)
     static let consoleSurface = Color(nsColor: .textBackgroundColor)
-    static let inspectorSurface = Color(nsColor: .windowBackgroundColor)
-    static let panelSeparator = Color(nsColor: .separatorColor).opacity(0.5)
-
-    private static func statusColor(light: NSColor, dark: NSColor) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
-        })
-    }
+    static let windowSurface = Color(nsColor: .windowBackgroundColor)
+    static let inspectorSurface = windowSurface
+    static let panelSeparator = Color(nsColor: .separatorColor)
 }

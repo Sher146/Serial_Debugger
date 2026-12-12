@@ -77,7 +77,7 @@ struct SettingsView: View {
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("settings.sidebar")
 
-            Divider()
+            PanelDivider(axis: .vertical)
 
             VStack(alignment: .leading, spacing: 0) {
                 Text((selection ?? .general).title)
@@ -153,7 +153,7 @@ struct SettingsView: View {
         .padding(.horizontal, 20)
         .padding(.vertical, 12)
         .background(Color.consoleSurface)
-        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
+        .overlay(alignment: .top) { PanelDivider(axis: .horizontal) }
     }
 
     private var general: some View {

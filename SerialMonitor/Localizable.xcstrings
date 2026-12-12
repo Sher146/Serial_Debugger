@@ -106,7 +106,17 @@
         "zh-Hans" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "暂无数据 · 连接后开始接收"
+            "value" : "连接串口后开始接收"
+          }
+        }
+      }
+    },
+    "console.waiting" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "等待接收数据"
           }
         }
       }
@@ -369,6 +379,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "输入要发送的数据…"
+          }
+        }
+      }
+    },
+    "send.section" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "发送数据"
           }
         }
       }

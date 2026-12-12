@@ -17,7 +17,7 @@ struct SessionView: View {
 
             SessionStatusBar(model: model, statisticsStore: model.statisticsStore, mcpStatus: mcpStatus)
         }
-        .background(Color.consoleSurface)
+        .background(Color.windowSurface)
         .background(WindowMinimumSizeBridge(minimumSize: NSSize(width: 980, height: 680)))
         .background(TitlebarGlyphBridge(systemImageName: "cable.connector"))
         .background(UITestWindowPlacementBridge())
@@ -175,10 +175,16 @@ private struct SessionToolbarContent: ToolbarContent {
         }
     }
 
+    @ViewBuilder
     private var connectionControl: some View {
-        connectionButton
-            .buttonStyle(.borderedProminent)
-            .tint(connectionButtonTint)
+        switch model.sessionState {
+        case .disconnected, .error:
+            connectionButton.buttonStyle(.borderedProminent)
+        case .connected, .closing:
+            connectionButton.buttonStyle(.bordered).foregroundStyle(Color.sessionError).tint(Color.sessionError)
+        case .opening, .reconnecting:
+            connectionButton.buttonStyle(.bordered)
+        }
     }
 
     private var connectionButton: some View {
@@ -216,14 +222,6 @@ private struct SessionToolbarContent: ToolbarContent {
         case .connected, .closing: L10n.disconnect
         case .error: L10n.reconnect
         case .reconnecting: L10n.cancelReconnect
-        }
-    }
-
-    private var connectionButtonTint: Color {
-        switch model.sessionState {
-        case .connected, .closing: .sessionError
-        case .opening, .reconnecting: .sessionAttention
-        case .disconnected, .error: .accentColor
         }
     }
 
@@ -375,12 +373,12 @@ private struct ReceiveConsole: View {
                     }
                 )
 
-                if feed.isEmpty {
+                if feed.isEmpty && !model.isPaused {
                     VStack(spacing: DesignTokens.compactSpacing) {
                         Image(systemName: "text.line.first.and.arrowtriangle.forward")
                             .appFont(.title)
                             .accessibilityHidden(true)
-                        Text(L10n.noRecords)
+                        Text(model.isConnected ? L10n.waitingForData : L10n.noRecords)
                             .appFont(.callout)
                     }
                     .foregroundStyle(.secondary)
@@ -401,7 +399,7 @@ private struct ReceiveConsole: View {
                     model.dismissSearch()
                 }
             }
-            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
+            .sessionGroupSurface()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("console.surface")
             .padding(.horizontal, DesignTokens.contentInset)
@@ -475,7 +473,7 @@ private struct ConsoleSearchBar: View {
                     .accessibilityIdentifier("console.search.count")
             }
 
-            Divider()
+            PanelDivider(axis: .vertical)
                 .frame(height: 16)
 
             HStack(spacing: 2) {
@@ -646,6 +644,7 @@ private struct ConsoleSearchField: NSViewRepresentable {
 }
 
 private struct ConsoleToolbar: View {
+    @Environment(\.appFontScale) private var fontScale
     @ObservedObject var model: SessionViewModel
     @ObservedObject var feed: ConsoleFeedStore
 
@@ -653,9 +652,9 @@ private struct ConsoleToolbar: View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: DesignTokens.standardSpacing) {
                 recordControls
-                displayOptions
                 Spacer(minLength: 0)
                 recordCount
+                displayOptions
             }
             VStack(alignment: .leading, spacing: DesignTokens.compactSpacing) {
                 HStack {
@@ -663,9 +662,9 @@ private struct ConsoleToolbar: View {
                     Spacer(minLength: 0)
                 }
                 HStack {
-                    displayOptions
-                    Spacer(minLength: 0)
                     recordCount
+                    Spacer(minLength: 0)
+                    displayOptions
                 }
             }
             .padding(.vertical, DesignTokens.compactSpacing)
@@ -680,21 +679,6 @@ private struct ConsoleToolbar: View {
     private var recordControls: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
             Text(L10n.records).appFont(.headline)
-            ControlGroup {
-                Button(model.isPaused ? L10n.resume : L10n.pause, systemImage: model.isPaused ? "play.fill" : "pause.fill") { model.togglePause() }
-                    .toolbarIconControl()
-                    .accessibilityIdentifier("console.pause")
-                    .help(model.isPaused ? L10n.resume : L10n.pause)
-                Button(L10n.clear, systemImage: "trash") { model.clearRecords() }
-                    .toolbarIconControl()
-                    .disabled(feed.isEmpty)
-                    .accessibilityIdentifier("console.clear")
-                    .help(L10n.clear)
-                Button(L10n.find, systemImage: "magnifyingglass") { model.toggleSearch() }
-                    .toolbarIconControl()
-                    .accessibilityIdentifier("console.search")
-                    .help("\(L10n.find) (⌘F)")
-            }
             Picker("", selection: Binding(
                 get: { model.receiveFormat },
                 set: { format in
@@ -709,7 +693,7 @@ private struct ConsoleToolbar: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .frame(width: 120)
+            .frame(width: 120 * max(1, fontScale.multiplier))
             .accessibilityLabel("接收显示格式")
             .accessibilityIdentifier("console.display-format")
         }
@@ -717,16 +701,30 @@ private struct ConsoleToolbar: View {
     }
 
     private var displayOptions: some View {
-        HStack(spacing: DesignTokens.standardSpacing) {
-            Toggle(L10n.timestamp, isOn: $model.showsTimestamps)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .accessibilityIdentifier("console.timestamps")
-            Toggle(L10n.follow, isOn: $model.followsLatest)
-                .toggleStyle(.checkbox)
-                .controlSize(.small)
-                .accessibilityIdentifier("console.follow")
+        HStack(spacing: DesignTokens.compactSpacing) {
+            HStack(spacing: DesignTokens.standardSpacing) {
+                Toggle(L10n.timestamp, isOn: $model.showsTimestamps)
+                    .accessibilityIdentifier("console.timestamps")
+                Toggle(L10n.follow, isOn: $model.followsLatest)
+                    .accessibilityIdentifier("console.follow")
+            }
+            .toggleStyle(.checkbox)
+            .controlSize(.small)
+            .labelStyle(.titleOnly)
+            PanelDivider(axis: .vertical).frame(height: 16)
+            Button(L10n.find, systemImage: "magnifyingglass") { model.toggleSearch() }
+                .accessibilityIdentifier("console.search")
+                .help("\(L10n.find) (⌘F)")
+            Button(model.isPaused ? L10n.resume : L10n.pause, systemImage: model.isPaused ? "play.fill" : "pause.fill") { model.togglePause() }
+                .accessibilityIdentifier("console.pause")
+                .help(model.isPaused ? L10n.resume : L10n.pause)
+            Button(L10n.clear, systemImage: "trash") { model.clearRecords() }
+                .disabled(feed.isEmpty)
+                .accessibilityIdentifier("console.clear")
+                .help(L10n.clear)
         }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -837,6 +835,7 @@ private struct ConsoleTextView: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
+        scrollView.drawsBackground = false
         let textView = (scrollView.documentView as? NSTextView) ?? NSTextView()
         textView.isEditable = false
         textView.isSelectable = true
@@ -1263,10 +1262,11 @@ private struct ConsoleTextView: NSViewRepresentable {
             hexPresentation: HexPresentation
         ) -> Int {
             assembler.reset()
+            let directionFont = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold)
             let complete = NSMutableAttributedString()
             for record in records {
                 for line in assembler.consume(record, format: format, encoding: textEncoding, hexPresentation: hexPresentation) {
-                    complete.append(attributed(line, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
+                    complete.append(attributed(line, font: font, directionFont: directionFont, paragraph: paragraph, showsTimestamp: showsTimestamp))
                 }
             }
             let storage = textView.textStorage!
@@ -1274,7 +1274,7 @@ private struct ConsoleTextView: NSViewRepresentable {
             storage.setAttributedString(complete)
             committedLength = storage.length
             if let pending = assembler.pendingLine(format: format, encoding: textEncoding) {
-                storage.append(attributed(pending, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
+                storage.append(attributed(pending, font: font, directionFont: directionFont, paragraph: paragraph, showsTimestamp: showsTimestamp))
             }
             let trimmed = trimIfNeeded(storage)
             storage.endEditing()
@@ -1291,10 +1291,11 @@ private struct ConsoleTextView: NSViewRepresentable {
             textEncoding: TextEncodingPreference,
             hexPresentation: HexPresentation
         ) -> Int {
+            let directionFont = NSFont.monospacedSystemFont(ofSize: font.pointSize, weight: .semibold)
             let complete = NSMutableAttributedString()
             for record in newRecords {
                 for line in assembler.consume(record, format: format, encoding: textEncoding, hexPresentation: hexPresentation) {
-                    complete.append(attributed(line, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
+                    complete.append(attributed(line, font: font, directionFont: directionFont, paragraph: paragraph, showsTimestamp: showsTimestamp))
                 }
             }
             let storage = textView.textStorage!
@@ -1305,7 +1306,7 @@ private struct ConsoleTextView: NSViewRepresentable {
             )
             committedLength += complete.length
             if let pending = assembler.pendingLine(format: format, encoding: textEncoding) {
-                storage.append(attributed(pending, font: font, paragraph: paragraph, showsTimestamp: showsTimestamp))
+                storage.append(attributed(pending, font: font, directionFont: directionFont, paragraph: paragraph, showsTimestamp: showsTimestamp))
             }
             let trimmed = trimIfNeeded(storage)
             storage.endEditing()
@@ -1315,6 +1316,7 @@ private struct ConsoleTextView: NSViewRepresentable {
         private func attributed(
             _ line: ConsoleLine,
             font: NSFont,
+            directionFont: NSFont,
             paragraph: NSParagraphStyle,
             showsTimestamp: Bool
         ) -> NSAttributedString {
@@ -1325,11 +1327,11 @@ private struct ConsoleTextView: NSViewRepresentable {
                     attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: NSColor.secondaryLabelColor]
                 ))
             }
-            let directionColor: NSColor = line.direction == .received ? NSColor(Color.sessionConnected) : .controlAccentColor
+            let directionColor = NSColor(line.direction == .received ? Color.sessionReceive : Color.sessionTransmit)
             let directionLabel = (line.direction == .transmitted && line.source == .mcp) ? "TX [AI] " : "\(line.direction.rawValue) "
             result.append(NSAttributedString(
                 string: directionLabel,
-                attributes: [.font: font, .paragraphStyle: paragraph, .foregroundColor: directionColor]
+                attributes: [.font: directionFont, .paragraphStyle: paragraph, .foregroundColor: directionColor]
             ))
             result.append(NSAttributedString(
                 string: line.text + "\n",
@@ -1366,7 +1368,7 @@ private struct SendEditor: View {
                 }
             }
             .frame(height: DesignTokens.sendEditorHeight)
-            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
+            .sessionGroupSurface()
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("send.surface")
             .padding(.horizontal, DesignTokens.contentInset)
@@ -1415,7 +1417,7 @@ private struct SendToolbar: View {
 
     private var formatControls: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
-            Text(L10n.send).appFont(.headline)
+            Text(L10n.sendData).appFont(.headline)
             Picker("", selection: Binding(
                 get: { model.sendFormat },
                 set: { format in
@@ -1453,7 +1455,7 @@ private struct SendToolbar: View {
         if case .running(_, let remaining) = model.autoSendStatus {
             Text(remaining.map { L10n.autoSendRemaining($0) } ?? L10n.autoSendRunning)
                 .appFont(.callout)
-                .foregroundStyle(Color.sessionConnected)
+                .foregroundStyle(Color.sessionAttention)
                 .fixedSize(horizontal: true, vertical: false)
                 .accessibilityIdentifier("auto-send.status")
         }
@@ -1551,6 +1553,7 @@ private struct SendActions: View {
 }
 
 private struct PresetInspector: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @ObservedObject var model: SessionViewModel
     @State private var editor: PresetEditorState?
     @State private var recentlySentPresetID: UUID?
@@ -1589,8 +1592,9 @@ private struct PresetInspector: View {
                         Button(L10n.newPreset) { editor = PresetEditorState() }
                             .accessibilityIdentifier("presets.empty-add")
                     }
-                    .padding(DesignTokens.contentInset)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, DesignTokens.contentInset)
+                    .padding(.top, 56)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                 } else {
                     List(Array(model.presets.enumerated()), id: \.element.id) { index, preset in
                         presetRow(preset, isLast: index == model.presets.count - 1)
@@ -1607,8 +1611,14 @@ private struct PresetInspector: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .appFont(.control)
-        .background(Color.inspectorSurface)
-        .overlay(alignment: .leading) { Rectangle().fill(Color.panelSeparator).frame(width: 1) }
+        .background {
+            if reduceTransparency {
+                Color.windowSurface
+            } else {
+                SessionSidebarMaterial().allowsHitTesting(false)
+            }
+        }
+        .overlay(alignment: .leading) { PanelDivider(axis: .vertical) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("presets.inspector")
         .sheet(item: $editor) { state in
@@ -1661,7 +1671,7 @@ private struct PresetInspector: View {
             .padding(.vertical, DesignTokens.standardSpacing)
 
             if !isLast {
-                Rectangle().fill(Color.panelSeparator).frame(height: 1)
+                PanelDivider(axis: .horizontal)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1821,8 +1831,8 @@ private struct SessionStatusBar: View {
         .monospacedDigit()
         .foregroundStyle(.secondary)
         .padding(.horizontal, DesignTokens.contentInset)
-        .background(Color.inspectorSurface)
-        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
+        .background(Color.windowSurface)
+        .overlay(alignment: .top) { PanelDivider(axis: .horizontal) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("session.status-bar")
     }
@@ -1830,23 +1840,24 @@ private struct SessionStatusBar: View {
     private var statisticsRow: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
             SessionStatusBadge(state: model.sessionState, title: model.statusTitle)
-            Rectangle()
-                .fill(Color.panelSeparator)
-                .frame(width: 1, height: 12)
-                .accessibilityHidden(true)
+            PanelDivider(axis: .vertical).frame(height: 12)
             Label(portSummary, systemImage: "cable.connector")
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(portSummary)
                 .layoutPriority(-1)
             Text("RX \(formattedBytes(statisticsStore.statistics?.receivedByteCount ?? 0))")
+                .appFont(.callout, weight: .semibold)
+                .monospaced()
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(Color.sessionConnected)
+                .foregroundStyle(Color.sessionReceive)
                 .accessibilityIdentifier("status.rx")
                 .accessibilityValue("\(statisticsStore.statistics?.receivedByteCount ?? 0)")
             Text("TX \(formattedBytes(statisticsStore.statistics?.transmittedByteCount ?? 0))")
+                .appFont(.callout, weight: .semibold)
+                .monospaced()
                 .fixedSize(horizontal: true, vertical: false)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Color.sessionTransmit)
                 .accessibilityIdentifier("status.tx")
                 .accessibilityValue("\(statisticsStore.statistics?.transmittedByteCount ?? 0)")
             Text("\(statisticsStore.statistics?.recordCount ?? 0) 条 · \(formattedBytes(statisticsStore.statistics?.storedByteCount ?? 0))")
