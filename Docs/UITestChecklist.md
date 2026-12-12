@@ -29,6 +29,16 @@
 截图证据：`testCaptureConnectionStateScreenshots` 以 `XCTAttachment(lifetime: .keepAlways)`
 归档 `state-disconnected/opening/connected/error`，可从 `.xcresult` 导出。
 
+## 连接按钮视觉验收（2026-12-12 补充）
+
+自动化状态值、文案及点击断言不验证颜色，截图必须实际查看后才可判定此项通过。
+
+- 浅色与深色分别检查：未连接时为蓝色“连接”，连接后为红色“断开”。
+- 点击断开后恢复蓝色，再次连接仍为红色；切换外观后保持与状态相符。
+- 检查活动窗口及窗口失焦效果，不能用底栏“已连接”的绿色代替按钮颜色验收。
+
+本次修复移除了已连接时使用普通 `.bordered` 的分支；真实串口下已查看浅色/深色及连接/断开切换，证据在 `TestArtifacts/ButtonReview/`。未建立像素级自动颜色断言。
+
 ## 本次界面检查发现与修复
 
 | 问题 | 位置 | 处理 |

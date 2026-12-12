@@ -175,13 +175,10 @@ private struct SessionToolbarContent: ToolbarContent {
         }
     }
 
-    @ViewBuilder
     private var connectionControl: some View {
-        if model.isConnected {
-            connectionButton.buttonStyle(.bordered)
-        } else {
-            connectionButton.buttonStyle(.borderedProminent).tint(connectionButtonTint)
-        }
+        connectionButton
+            .buttonStyle(.borderedProminent)
+            .tint(connectionButtonTint)
     }
 
     private var connectionButton: some View {
@@ -404,11 +401,10 @@ private struct ReceiveConsole: View {
                     model.dismissSearch()
                 }
             }
-            .background(Color.consoleSurface)
+            .containerSurface(cornerRadius: DesignTokens.controlCornerRadius)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("console.surface")
             .padding(.horizontal, DesignTokens.contentInset)
-            .padding(.vertical, DesignTokens.panelVerticalSpacing)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -1380,7 +1376,6 @@ private struct SendEditor: View {
                 .padding(.top, DesignTokens.compactSpacing)
         }
         .padding(.bottom, DesignTokens.panelVerticalSpacing)
-        .overlay(alignment: .top) { Rectangle().fill(Color.panelSeparator).frame(height: 1) }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("send.editor-container")
     }
