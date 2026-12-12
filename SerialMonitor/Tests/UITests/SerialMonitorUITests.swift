@@ -2,6 +2,38 @@ import Foundation
 import XCTest
 
 final class SerialMonitorUITests: XCTestCase {
+    func testMCPSettingsSaveAndCancelKeepPermissionChangesInDraft() {
+        let app = launch(scenario: "echo")
+        app.typeKey(",", modifierFlags: .command)
+        app.staticTexts["AI 协作 (MCP)"].firstMatch.click()
+
+        let enabled = element(app, "settings.mcp.enabled")
+        let allowSend = element(app, "settings.mcp.allow-send")
+        XCTAssertTrue(enabled.waitForExistence(timeout: 3))
+        XCTAssertEqual(switchValue(enabled), false)
+        XCTAssertEqual(switchValue(allowSend), false)
+        XCTAssertFalse(button(app, "settings.mcp.copy-config").isEnabled)
+        enabled.click()
+        allowSend.click()
+        XCTAssertTrue(button(app, "settings.mcp.copy-config").isEnabled)
+        XCTAssertTrue(button(app, "settings.mcp.copy-token").isEnabled)
+        button(app, "settings.save").click()
+
+        app.typeKey(",", modifierFlags: .command)
+        app.staticTexts["AI 协作 (MCP)"].firstMatch.click()
+        XCTAssertEqual(switchValue(enabled), true)
+        XCTAssertEqual(switchValue(allowSend), true)
+        enabled.click()
+        allowSend.click()
+        button(app, "settings.cancel").click()
+
+        app.typeKey(",", modifierFlags: .command)
+        app.staticTexts["AI 协作 (MCP)"].firstMatch.click()
+        XCTAssertEqual(switchValue(enabled), true)
+        XCTAssertEqual(switchValue(allowSend), true)
+        button(app, "settings.cancel").click()
+    }
+
     @MainActor
     func testSettingsUsesConfirmationActionsWithoutSidebarToggle() {
         let app = launch(scenario: "echo")
@@ -72,7 +104,7 @@ final class SerialMonitorUITests: XCTestCase {
     }
 
     func testWorkspaceAlignmentWithLargeFontAndValidationError() {
-        let app = launch(scenario: "echo", extraArguments: ["-ui-testing-font-scale", "xlarge"])
+        let app = launch(scenario: "echo", extraArguments: ["-ui-testing-font-scale", "xlarge", "-ui-testing-window-size", "minimum"])
         connect(app)
         ensurePresetInspector(app)
         assertWorkspaceAlignment(app)
@@ -148,6 +180,8 @@ final class SerialMonitorUITests: XCTestCase {
         XCTAssertTrue(field.waitForExistence(timeout: 2))
         field.click()
         field.typeText("FIRST")
+        // Commit marked text when the desktop is using an input method.
+        field.typeKey(.return, modifierFlags: [])
 
         let count = element(app, "console.search.count")
         XCTAssertTrue(count.waitForExistence(timeout: 3))
@@ -449,6 +483,15 @@ final class SerialMonitorUITests: XCTestCase {
 
     private func element(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {
         app.descendants(matching: .any).matching(identifier: identifier).firstMatch
+    }
+
+    private func switchValue(_ element: XCUIElement) -> Bool? {
+        if let value = element.value as? NSNumber { return value.boolValue }
+        switch element.value as? String {
+        case "1", "on": return true
+        case "0", "off": return false
+        default: return nil
+        }
     }
 
     private func button(_ app: XCUIApplication, _ identifier: String) -> XCUIElement {

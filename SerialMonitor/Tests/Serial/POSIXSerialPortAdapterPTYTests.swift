@@ -183,6 +183,16 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
     }
 
     func testReadErrorBlocksWritesAndDefersDescriptorCloseUntilAdapterClose() async throws {
+        try await assertReadFailure(code: EIO, category: .deviceRemoved)
+    }
+
+    func testMissingDeviceReadErrorsPublishRemovalInsteadOfDriverError() async throws {
+        for code in [ENXIO, ENOENT] {
+            try await assertReadFailure(code: code, category: .portNotFound)
+        }
+    }
+
+    private func assertReadFailure(code: Int32, category: SerialError.Category) async throws {
         let terminal = try PseudoTerminal()
         defer {
             terminal.closeMaster()
@@ -190,7 +200,7 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
         }
 
         let adapter = POSIXSerialPortAdapter(readOperation: { _, _, _ in
-            errno = EIO
+            errno = code
             return -1
         })
 
@@ -201,7 +211,7 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
         let incoming = await adapter.incomingBytes()
         let events = await adapter.connectionEvents()
 
-        // 触发内核可读事件，让注入的 ENXIO 读错误发生。
+        // 触发内核可读事件，让注入的驱动读错误发生。
         let trigger = Data([0x55])
         _ = trigger.withUnsafeBytes { Darwin.write(terminal.master, $0.baseAddress, trigger.count) }
 
@@ -210,7 +220,7 @@ final class POSIXSerialPortAdapterPTYTests: XCTestCase {
             _ = try await incomingIterator.next()
             XCTFail("Expected incoming stream to throw read error")
         } catch let error as SerialError {
-            XCTAssertEqual(error.category, .deviceRemoved)
+            XCTAssertEqual(error.category, category)
         }
 
         var eventIterator = events.makeAsyncIterator()

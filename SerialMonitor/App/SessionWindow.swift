@@ -314,12 +314,15 @@ struct SessionWindowActivityBridge: NSViewRepresentable {
                 object: window
             )
             if window.isKeyWindow {
-                onActivate?()
+                windowDidBecomeKey()
             }
         }
 
         @objc private func windowDidBecomeKey() {
-            onActivate?()
+            Task { @MainActor [weak self] in
+                guard let self, self.observedWindow?.isKeyWindow == true else { return }
+                self.onActivate?()
+            }
         }
 
         deinit {

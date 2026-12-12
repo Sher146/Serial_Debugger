@@ -116,6 +116,7 @@ run_app_unit() {
     -project "$repo_root/SerialMonitor.xcodeproj" \
     -scheme SerialMonitor \
     -configuration "$configuration" \
+    ENABLE_TESTABILITY=YES \
     -destination 'platform=macOS,arch=arm64' \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \
@@ -141,6 +142,7 @@ run_app_ui() {
     -project "$repo_root/SerialMonitor.xcodeproj" \
     -scheme SerialMonitor \
     -configuration "$configuration" \
+    ENABLE_TESTABILITY=YES \
     -destination 'platform=macOS,arch=arm64' \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=YES \
@@ -172,6 +174,7 @@ run_xctest_stress() {
     -project "$repo_root/SerialMonitor.xcodeproj" \
     -scheme SerialMonitor \
     -configuration "$configuration" \
+    ENABLE_TESTABILITY=YES \
     -destination 'platform=macOS,arch=arm64' \
     ONLY_ACTIVE_ARCH=YES \
     CODE_SIGNING_ALLOWED=NO \

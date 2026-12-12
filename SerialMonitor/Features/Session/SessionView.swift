@@ -259,6 +259,7 @@ private struct SessionStatusBadge: View {
         .fixedSize(horizontal: true, vertical: false)
         .foregroundStyle(color)
         .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isStaticText)
         .accessibilityLabel(title)
         .accessibilityValue(accessibilityState)
         .accessibilityIdentifier("session.connection-status")
@@ -698,7 +699,15 @@ private struct ConsoleToolbar: View {
                     .accessibilityIdentifier("console.search")
                     .help("\(L10n.find) (⌘F)")
             }
-            Picker("", selection: $model.receiveFormat) {
+            Picker("", selection: Binding(
+                get: { model.receiveFormat },
+                set: { format in
+                    Task { @MainActor in
+                        guard model.receiveFormat != format else { return }
+                        model.receiveFormat = format
+                    }
+                }
+            )) {
                 Text("ASCII").tag(DisplayFormat.ascii)
                 Text("HEX").tag(DisplayFormat.hex)
             }
@@ -1412,7 +1421,15 @@ private struct SendToolbar: View {
     private var formatControls: some View {
         HStack(spacing: DesignTokens.standardSpacing) {
             Text(L10n.send).appFont(.headline)
-            Picker("", selection: $model.sendFormat) {
+            Picker("", selection: Binding(
+                get: { model.sendFormat },
+                set: { format in
+                    Task { @MainActor in
+                        guard model.sendFormat != format else { return }
+                        model.sendFormat = format
+                    }
+                }
+            )) {
                 Text("ASCII").tag(DisplayFormat.ascii)
                 Text("HEX").tag(DisplayFormat.hex)
             }
@@ -1863,6 +1880,7 @@ private struct SessionStatusBar: View {
         }
         .lineLimit(1)
         .frame(minHeight: 28)
+        .accessibilityElement(children: .contain)
     }
 
     private var errorMessage: String? {
@@ -1926,7 +1944,6 @@ private struct PlainTextEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSScrollView {
         let scrollView = NSTextView.scrollableTextView()
         let textView = (scrollView.documentView as? NSTextView) ?? NSTextView()
-        textView.delegate = context.coordinator
         textView.isRichText = false
         textView.isEditable = isEditable
         textView.isSelectable = true
@@ -1940,6 +1957,7 @@ private struct PlainTextEditor: NSViewRepresentable {
         textView.textContainer?.widthTracksTextView = true
         textView.setAccessibilityIdentifier(accessibilityIdentifier)
         textView.string = text
+        textView.delegate = context.coordinator
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         return scrollView
@@ -1948,6 +1966,8 @@ private struct PlainTextEditor: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
+        context.coordinator.isUpdating = true
+        defer { context.coordinator.isUpdating = false }
         textView.isEditable = isEditable
         textView.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
         if !context.coordinator.isEditing, textView.string != text {
@@ -1958,13 +1978,16 @@ private struct PlainTextEditor: NSViewRepresentable {
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: PlainTextEditor
         var isEditing = false
+        var isUpdating = false
 
         init(_ parent: PlainTextEditor) {
             self.parent = parent
         }
 
         func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
+            guard !isUpdating,
+                  let textView = notification.object as? NSTextView,
+                  textView.string != parent.text else { return }
             isEditing = true
             parent.text = textView.string
             isEditing = false

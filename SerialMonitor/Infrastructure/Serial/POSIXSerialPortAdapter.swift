@@ -428,7 +428,7 @@ private final class POSIXSerialReader: @unchecked Sendable {
                 // 先标记停止，阻断并发发送端继续写入，再通知上层进入统一关闭路径。
                 markStopped()
                 let error = SerialError.fromErrno(code, operation: "read", path: path)
-                if error.category == .deviceRemoved {
+                if error.category == .deviceRemoved || error.category == .portNotFound {
                     eventContinuation.yield(.deviceRemoved)
                 } else {
                     eventContinuation.yield(.driverError(error.message))
